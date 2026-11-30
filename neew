@@ -1,0 +1,1281 @@
+-- // Полная очистка предыдущей копии \\ --
+if _G.CleanupAutoGrab then
+	pcall(_G.CleanupAutoGrab)
+end
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+-- // Очистка старых GUI \\ --
+local function getGuiParent()
+	local ok, ui = pcall(function()
+		return gethui and gethui()
+	end)
+	if ok and ui then
+		return ui
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local guiParent = getGuiParent()
+for _, child in ipairs(guiParent:GetChildren()) do
+	if child.Name == "HimenoGrabHubGui" or child.Name == "GrabStatusGui" then
+		pcall(function()
+			child:Destroy()
+		end)
+	end
+end
+
+-- // Настройки по умолчанию \\ --
+local MIN_DISTANCE = 5
+local MAX_DISTANCE_LIMIT = 45
+local MAX_DISTANCE = 20
+local RETRY_COOLDOWN = 0.22
+local CLICK_HOLD_TIME = 0.025
+local GRAB_CONFIRM_TIMEOUT = 0.35
+local RELEASE_GRACE_TIME = 0.15
+
+local PALLET_DISTANCE = 4.5
+local PALLET_COOLDOWN = 0.2
+local PALLET_OFFSET = Vector3.new(0, -3.0, 0)
+
+local DEFAULT_FOV = 120
+local MIN_FOV = 70
+local MAX_FOV = 120
+
+local MENU_TOGGLE_KEY = Enum.KeyCode.RightShift
+local triggerKeyCode = Enum.KeyCode.Q
+local palletKeyCode = Enum.KeyCode.Tab
+
+local KEYWORDS = { "blobman", "little", "decoy", "mascot" }
+local IGNORED_NAMES = { "pallet", "baseplate", "floor" }
+
+local COLOR_OFF = Color3.fromRGB(245, 75, 85)
+local COLOR_ON = Color3.fromRGB(70, 235, 120)
+local COLOR_HOLD = Color3.fromRGB(255, 200, 65)
+
+-- // Состояние \\ --
+local triggerBindEnabled = true
+local palletBindEnabled = true
+
+local enabled = false
+local isHolding = false
+local isClicking = false
+local grabPartsCount = 0
+local lastClickTime = 0
+local lastConfirmTime = 0
+local lastPalletTime = 0
+
+local fovEnabled = true
+local currentFOV = DEFAULT_FOV
+local menuOpen = false
+local listeningTarget = nil -- "trigger" | "pallet" | nil
+
+local myChar = LocalPlayer.Character
+local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+local currentCam = Workspace.CurrentCamera
+local spawnToyRemote = nil
+
+-- Кэш проверки текущей детали мыши
+local cachedPart = nil
+local cachedValid = false
+local cachedHumanoid = nil
+local cachedAnchor = nil
+
+local connections = {}
+local scanConn = nil
+local fovConn = nil
+
+-- // Сохранение и загрузка конфига \\ --
+local CONFIG_FILE = "himeno_grab_hub_config.json"
+
+local function keyCodeToConfigName(kc)
+	return kc and kc.Name or "NONE"
+end
+
+local function configNameToKeyCode(name)
+	if not name or name == "NONE" then
+		return nil
+	end
+	local ok, kc = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	if ok and typeof(kc) == "EnumItem" then
+		return kc
+	end
+	return nil
+end
+
+local function saveConfig()
+	if type(writefile) ~= "function" then return end
+	pcall(function()
+		local payload = HttpService:JSONEncode({
+			triggerKey = keyCodeToConfigName(triggerKeyCode),
+			palletKey = keyCodeToConfigName(palletKeyCode),
+			triggerBindEnabled = triggerBindEnabled,
+			palletBindEnabled = palletBindEnabled,
+			fov = currentFOV,
+			fovEnabled = fovEnabled,
+			maxDistance = MAX_DISTANCE,
+		})
+		writefile(CONFIG_FILE, payload)
+	end)
+end
+
+local function loadConfig()
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+	pcall(function()
+		if not isfile(CONFIG_FILE) then return end
+		local raw = readfile(CONFIG_FILE)
+		local data = HttpService:JSONDecode(raw)
+		if type(data) ~= "table" then return end
+
+		if data.triggerKey ~= nil then
+			triggerKeyCode = configNameToKeyCode(data.triggerKey)
+		end
+		if data.palletKey ~= nil then
+			palletKeyCode = configNameToKeyCode(data.palletKey)
+		end
+		if type(data.triggerBindEnabled) == "boolean" then
+			triggerBindEnabled = data.triggerBindEnabled
+		end
+		if type(data.palletBindEnabled) == "boolean" then
+			palletBindEnabled = data.palletBindEnabled
+		end
+		if type(data.fov) == "number" then
+			currentFOV = math.clamp(math.floor(data.fov + 0.5), MIN_FOV, MAX_FOV)
+		end
+		if type(data.fovEnabled) == "boolean" then
+			fovEnabled = data.fovEnabled
+		end
+		if type(data.maxDistance) == "number" then
+			MAX_DISTANCE = math.clamp(math.floor(data.maxDistance + 0.5), MIN_DISTANCE, MAX_DISTANCE_LIMIT)
+		end
+	end)
+end
+
+loadConfig()
+
+-- // Вспомогательные функции \\ --
+local function keyToLabel(kc)
+	if not kc then return "NONE" end
+	local name = kc.Name
+	local aliases = {
+		RightShift = "RShift",
+		LeftShift = "LShift",
+		RightControl = "RCtrl",
+		LeftControl = "LCtrl",
+		RightAlt = "RAlt",
+		LeftAlt = "LAlt",
+		Return = "Enter",
+		BackSpace = "Backspace",
+		Space = "Space",
+	}
+	return aliases[name] or name
+end
+
+local function containsAny(str, list)
+	for i = 1, #list do
+		if string.find(str, list[i], 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function invalidateCache()
+	cachedPart = nil
+	cachedValid = false
+	cachedHumanoid = nil
+	cachedAnchor = nil
+end
+
+local function getSpawnRemote()
+	if spawnToyRemote and spawnToyRemote.Parent then
+		return spawnToyRemote
+	end
+	local menuToys = ReplicatedStorage:FindFirstChild("MenuToys")
+	if menuToys then
+		spawnToyRemote = menuToys:FindFirstChild("SpawnToyRemoteFunction")
+	end
+	return spawnToyRemote
+end
+
+task.spawn(function()
+	local menuToys = ReplicatedStorage:WaitForChild("MenuToys", 5)
+	if menuToys then
+		spawnToyRemote = menuToys:WaitForChild("SpawnToyRemoteFunction", 5)
+	end
+end)
+
+-- // UI ссылки и управление состоянием \\ --
+local statusLabel = nil
+local statusAccent = nil
+local statusSubLabel = nil
+local menuFrame = nil
+local triggerBindBtn = nil
+local palletBindBtn = nil
+local triggerSwitchUI = nil
+local palletSwitchUI = nil
+local fovValueLabel = nil
+local fovFill = nil
+local fovKnob = nil
+local fovToggleBtn = nil
+local distValueLabel = nil
+local distFill = nil
+local distKnob = nil
+
+local function setScanning(state)
+	if state and not scanConn then
+		scanConn = RunService.RenderStepped:Connect(function()
+			if not enabled or isClicking then return end
+			if myHum and myHum.Health <= 0 then
+				if isHolding then
+					isHolding = false
+					if statusLabel and statusLabel.Parent then
+						-- обновится ниже
+					end
+				end
+				return
+			end
+
+			local now = os.clock()
+
+			if isHolding and grabPartsCount == 0 and (now - lastConfirmTime) > GRAB_CONFIRM_TIMEOUT then
+				isHolding = false
+			end
+
+			if isHolding then return end
+			if (now - lastClickTime) < RETRY_COOLDOWN then return end
+
+			if cachedPart == Mouse.Target and cachedPart ~= nil then
+				if cachedValid then
+					if cachedHumanoid and cachedHumanoid.Health <= 0 then
+						cachedValid = false
+					else
+						local anchorPos = (cachedAnchor and cachedAnchor.Parent) and cachedAnchor.Position or cachedPart.Position
+						if myRoot and (myRoot.Position - anchorPos).Magnitude <= MAX_DISTANCE then
+							isHolding = true
+							lastConfirmTime = now
+							-- клик ниже
+						end
+					end
+				end
+			else
+				if myRoot and myChar and Mouse.Target and Mouse.Target.Parent then
+					local part = Mouse.Target
+					if (myRoot.Position - part.Position).Magnitude > (MAX_DISTANCE + 15) then
+						invalidateCache()
+					else
+						local valid, anchor, hum = false, nil, nil
+						if not part:IsDescendantOf(myChar) then
+							local partName = string.lower(part.Name)
+							if not containsAny(partName, IGNORED_NAMES) then
+								if containsAny(partName, KEYWORDS) then
+									valid, anchor = true, part
+								else
+									local model = part:FindFirstAncestorOfClass("Model")
+									if model and model ~= myChar then
+										local modelName = string.lower(model.Name)
+										if not string.find(modelName, "pallet", 1, true) then
+											local h = model:FindFirstChildOfClass("Humanoid")
+											if h then
+												if h.Health > 0 then
+													valid, anchor, hum = true, (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or part), h
+												end
+											elseif containsAny(modelName, KEYWORDS) then
+												valid, anchor = true, (model.PrimaryPart or part)
+											else
+												local parent = model.Parent
+												if parent and parent ~= Workspace then
+													local parentName = string.lower(parent.Name)
+													if not string.find(parentName, "pallet", 1, true) and containsAny(parentName, KEYWORDS) then
+														valid, anchor = true, part
+													end
+												end
+											end
+										end
+									end
+								end
+							end
+						end
+
+						cachedPart = part
+						cachedValid = valid
+						cachedAnchor = anchor
+						cachedHumanoid = hum
+
+						if valid and anchor and (myRoot.Position - anchor.Position).Magnitude <= MAX_DISTANCE then
+							isHolding = true
+							lastConfirmTime = now
+						end
+					end
+				end
+			end
+
+			if isHolding and (os.clock() - lastConfirmTime) < 0.02 then
+				isClicking = true
+				lastClickTime = os.clock()
+				task.spawn(function()
+					local hasNative = (type(mouse1press) == "function" and type(mouse1release) == "function")
+					local ok = pcall(function()
+						if hasNative then
+							mouse1press()
+							task.wait(CLICK_HOLD_TIME)
+							mouse1release()
+						else
+							local x, y = Mouse.X, Mouse.Y
+							VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+							task.wait(CLICK_HOLD_TIME)
+							VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+						end
+					end)
+					if not ok and hasNative then
+						pcall(mouse1release)
+					end
+					task.wait(0.03)
+					isClicking = false
+				end)
+			end
+		end)
+	elseif not state and scanConn then
+		scanConn:Disconnect()
+		scanConn = nil
+	end
+end
+
+local function refreshStatusUI()
+	if not statusLabel or not statusLabel.Parent then return end
+	local tKey = triggerBindEnabled and keyToLabel(triggerKeyCode) or "OFF"
+	local pKey = palletBindEnabled and keyToLabel(palletKeyCode) or "OFF"
+
+	local targetColor = COLOR_OFF
+	local stateText = triggerBindEnabled and "ВЫКЛ" or "ОТКЛ"
+
+	if triggerBindEnabled and enabled and isHolding then
+		targetColor = COLOR_HOLD
+		stateText = "ДЕРЖИТ"
+	elseif triggerBindEnabled and enabled then
+		targetColor = COLOR_ON
+		stateText = "ВКЛ"
+	end
+
+	statusLabel.Text = string.format("[ %s ] Захват: %s", tKey, stateText)
+	TweenService:Create(statusLabel, TweenInfo.new(0.12), { TextColor3 = targetColor }):Play()
+	if statusAccent then
+		TweenService:Create(statusAccent, TweenInfo.new(0.12), { BackgroundColor3 = targetColor }):Play()
+	end
+	if statusSubLabel then
+		statusSubLabel.Text = string.format("Паллет: [%s] • Дист: %d • FOV: %d • [RShift]", pKey, MAX_DISTANCE, currentFOV)
+	end
+end
+
+local function setTriggerBindEnabled(state, shouldSave)
+	triggerBindEnabled = state
+	if not triggerBindEnabled then
+		enabled = false
+		isHolding = false
+		if listeningTarget == "trigger" then
+			listeningTarget = nil
+		end
+		setScanning(false)
+		invalidateCache()
+	end
+	if triggerSwitchUI and triggerSwitchUI.SetState then
+		triggerSwitchUI.SetState(triggerBindEnabled)
+	end
+	if triggerBindBtn and triggerBindBtn.Parent then
+		triggerBindBtn.Active = triggerBindEnabled
+		triggerBindBtn.BackgroundTransparency = triggerBindEnabled and 0 or 0.45
+	end
+	if listeningTarget ~= "trigger" and triggerBindBtn and triggerBindBtn.Parent then
+		triggerBindBtn.Text = triggerBindEnabled and ("[ " .. keyToLabel(triggerKeyCode) .. " ]") or "OFF"
+		triggerBindBtn.TextColor3 = triggerBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+	end
+	refreshStatusUI()
+	if shouldSave then
+		saveConfig()
+	end
+end
+
+local function setPalletBindEnabled(state, shouldSave)
+	palletBindEnabled = state
+	if not palletBindEnabled and listeningTarget == "pallet" then
+		listeningTarget = nil
+	end
+	if palletSwitchUI and palletSwitchUI.SetState then
+		palletSwitchUI.SetState(palletBindEnabled)
+	end
+	if palletBindBtn and palletBindBtn.Parent then
+		palletBindBtn.Active = palletBindEnabled
+		palletBindBtn.BackgroundTransparency = palletBindEnabled and 0 or 0.45
+	end
+	if listeningTarget ~= "pallet" and palletBindBtn and palletBindBtn.Parent then
+		palletBindBtn.Text = palletBindEnabled and ("[ " .. keyToLabel(palletKeyCode) .. " ]") or "OFF"
+		palletBindBtn.TextColor3 = palletBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+	end
+	refreshStatusUI()
+	if shouldSave then
+		saveConfig()
+	end
+end
+
+local function refreshBindButtons()
+	if triggerBindBtn and triggerBindBtn.Parent then
+		if listeningTarget == "trigger" then
+			triggerBindBtn.Text = "[ Клавиша... ]"
+			triggerBindBtn.TextColor3 = COLOR_HOLD
+		else
+			triggerBindBtn.Text = triggerBindEnabled and ("[ " .. keyToLabel(triggerKeyCode) .. " ]") or "OFF"
+			triggerBindBtn.TextColor3 = triggerBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+		end
+	end
+	if palletBindBtn and palletBindBtn.Parent then
+		if listeningTarget == "pallet" then
+			palletBindBtn.Text = "[ Клавиша... ]"
+			palletBindBtn.TextColor3 = COLOR_HOLD
+		else
+			palletBindBtn.Text = palletBindEnabled and ("[ " .. keyToLabel(palletKeyCode) .. " ]") or "OFF"
+			palletBindBtn.TextColor3 = palletBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+		end
+	end
+	refreshStatusUI()
+end
+
+local function refreshFovToggleBtn()
+	if not fovToggleBtn or not fovToggleBtn.Parent then return end
+	if fovEnabled then
+		fovToggleBtn.Text = "LOCK: ON"
+		fovToggleBtn.TextColor3 = COLOR_ON
+		fovToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 78, 52)
+	else
+		fovToggleBtn.Text = "LOCK: OFF"
+		fovToggleBtn.TextColor3 = Color3.fromRGB(185, 190, 205)
+		fovToggleBtn.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	end
+end
+
+local function applyFOV(val, shouldSave)
+	currentFOV = math.clamp(math.floor(val + 0.5), MIN_FOV, MAX_FOV)
+	local ratio = (currentFOV - MIN_FOV) / (MAX_FOV - MIN_FOV)
+
+	if fovValueLabel and fovValueLabel.Parent then
+		fovValueLabel.Text = tostring(currentFOV)
+	end
+	if fovFill and fovFill.Parent then
+		fovFill.Size = UDim2.new(ratio, 0, 1, 0)
+	end
+	if fovKnob and fovKnob.Parent then
+		fovKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	end
+
+	if fovEnabled and currentCam and currentCam.Parent then
+		if currentCam.FieldOfView ~= currentFOV then
+			currentCam.FieldOfView = currentFOV
+		end
+	end
+
+	refreshStatusUI()
+	if shouldSave then
+		saveConfig()
+	end
+end
+
+local function applyMaxDistance(val, shouldSave)
+	MAX_DISTANCE = math.clamp(math.floor(val + 0.5), MIN_DISTANCE, MAX_DISTANCE_LIMIT)
+	local ratio = (MAX_DISTANCE - MIN_DISTANCE) / (MAX_DISTANCE_LIMIT - MIN_DISTANCE)
+	invalidateCache()
+
+	if distValueLabel and distValueLabel.Parent then
+		distValueLabel.Text = tostring(MAX_DISTANCE)
+	end
+	if distFill and distFill.Parent then
+		distFill.Size = UDim2.new(ratio, 0, 1, 0)
+	end
+	if distKnob and distKnob.Parent then
+		distKnob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	end
+
+	refreshStatusUI()
+	if shouldSave then
+		saveConfig()
+	end
+end
+
+local function bindCameraFOV(cam)
+	if fovConn then
+		fovConn:Disconnect()
+		fovConn = nil
+	end
+	currentCam = cam
+	if not cam then return end
+
+	if fovEnabled then
+		cam.FieldOfView = currentFOV
+	end
+
+	fovConn = cam:GetPropertyChangedSignal("FieldOfView"):Connect(function()
+		if fovEnabled and currentCam and currentCam.FieldOfView ~= currentFOV then
+			currentCam.FieldOfView = currentFOV
+		end
+	end)
+end
+
+bindCameraFOV(Workspace.CurrentCamera)
+table.insert(connections, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	bindCameraFOV(Workspace.CurrentCamera)
+end))
+
+-- // Синхронизация персонажа \\ --
+local function syncCharacter(char)
+	myChar = char
+	myRoot = nil
+	myHum = nil
+	isHolding = false
+	invalidateCache()
+	refreshStatusUI()
+
+	if not char then return end
+	Mouse.TargetFilter = char
+
+	myRoot = char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
+	myHum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+end
+
+if myChar then
+	syncCharacter(myChar)
+end
+
+table.insert(connections, LocalPlayer.CharacterAdded:Connect(syncCharacter))
+table.insert(connections, LocalPlayer.CharacterRemoving:Connect(function()
+	myChar = nil
+	myRoot = nil
+	myHum = nil
+	isHolding = false
+	invalidateCache()
+	refreshStatusUI()
+end))
+
+-- // Спавн паллета \\ --
+local function spawnPalletFront()
+	if not palletBindEnabled then return end
+	local now = os.clock()
+	if (now - lastPalletTime) < PALLET_COOLDOWN then return end
+
+	local remote = getSpawnRemote()
+	local cam = currentCam or Workspace.CurrentCamera
+	if not remote or not cam then return end
+
+	lastPalletTime = now
+	local camCF = cam.CFrame
+	local pos = camCF.Position + (camCF.LookVector * PALLET_DISTANCE) + PALLET_OFFSET
+	local _, yaw, _ = camCF:ToOrientation()
+	local targetCF = camCF.Rotation + pos
+	local rotVec = Vector3.new(0, math.deg(yaw), 0)
+
+	task.spawn(function()
+		pcall(remote.InvokeServer, remote, "PalletLightBrown", targetCF, rotVec)
+	end)
+end
+
+-- // Проверка цели (для ручного клика) \\ --
+local function isTargetValid(part)
+	if not triggerBindEnabled or not part or not part.Parent or not myRoot or not myChar then
+		return false
+	end
+	if myHum and myHum.Health <= 0 then
+		return false
+	end
+	if part:IsDescendantOf(myChar) then
+		return false
+	end
+	if (myRoot.Position - part.Position).Magnitude > MAX_DISTANCE then
+		return false
+	end
+	local partName = string.lower(part.Name)
+	if containsAny(partName, IGNORED_NAMES) then
+		return false
+	end
+	if containsAny(partName, KEYWORDS) then
+		return true
+	end
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and model ~= myChar then
+		local modelName = string.lower(model.Name)
+		if string.find(modelName, "pallet", 1, true) then
+			return false
+		end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if hum then
+			return hum.Health > 0
+		end
+		if containsAny(modelName, KEYWORDS) then
+			return true
+		end
+	end
+	return false
+end
+
+-- // Построение UI \\ --
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "HimenoGrabHubGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+
+-- 1. Индикатор статуса захвата
+local statusCard = Instance.new("Frame")
+statusCard.Name = "StatusCard"
+statusCard.Size = UDim2.new(0, 276, 0, 48)
+statusCard.Position = UDim2.new(1, -292, 0, 96)
+statusCard.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+statusCard.BackgroundTransparency = 0.12
+statusCard.BorderSizePixel = 0
+statusCard.Parent = screenGui
+
+Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 10)
+local statusStroke = Instance.new("UIStroke", statusCard)
+statusStroke.Color = Color3.fromRGB(255, 255, 255)
+statusStroke.Transparency = 0.88
+statusStroke.Thickness = 1
+
+statusAccent = Instance.new("Frame")
+statusAccent.Size = UDim2.new(0, 4, 1, -12)
+statusAccent.Position = UDim2.new(0, 6, 0, 6)
+statusAccent.BackgroundColor3 = COLOR_OFF
+statusAccent.BorderSizePixel = 0
+statusAccent.Parent = statusCard
+Instance.new("UICorner", statusAccent).CornerRadius = UDim.new(0, 2)
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 24)
+statusLabel.Position = UDim2.new(0, 16, 0, 4)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 15
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextColor3 = COLOR_OFF
+statusLabel.Text = "[ Q ] Захват: ВЫКЛ"
+statusLabel.Parent = statusCard
+
+statusSubLabel = Instance.new("TextLabel")
+statusSubLabel.Size = UDim2.new(1, -20, 0, 16)
+statusSubLabel.Position = UDim2.new(0, 16, 0, 26)
+statusSubLabel.BackgroundTransparency = 1
+statusSubLabel.Font = Enum.Font.GothamMedium
+statusSubLabel.TextSize = 11
+statusSubLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusSubLabel.TextColor3 = Color3.fromRGB(155, 162, 180)
+statusSubLabel.Text = "Паллет: [Tab] • Дист: 20 • FOV: 120 • [RShift]"
+statusSubLabel.Parent = statusCard
+
+do
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+
+	statusCard.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = statusCard.Position
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			statusCard.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+end
+
+-- 2. Меню управления на RightShift
+menuFrame = Instance.new("Frame")
+menuFrame.Name = "ControlMenu"
+menuFrame.Size = UDim2.new(0, 326, 0, 278)
+menuFrame.Position = UDim2.new(0.5, -163, 0.5, -139)
+menuFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+menuFrame.BackgroundTransparency = 0.06
+menuFrame.BorderSizePixel = 0
+menuFrame.Visible = false
+menuFrame.Parent = screenGui
+
+Instance.new("UICorner", menuFrame).CornerRadius = UDim.new(0, 12)
+local menuStroke = Instance.new("UIStroke", menuFrame)
+menuStroke.Color = Color3.fromRGB(110, 145, 255)
+menuStroke.Transparency = 0.55
+menuStroke.Thickness = 1.2
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
+header.BorderSizePixel = 0
+header.Parent = menuFrame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+local headerCover = Instance.new("Frame")
+headerCover.Size = UDim2.new(1, 0, 0, 12)
+headerCover.Position = UDim2.new(0, 0, 1, -12)
+headerCover.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
+headerCover.BorderSizePixel = 0
+headerCover.Parent = header
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -44, 1, 0)
+titleLabel.Position = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 14
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
+titleLabel.Text = "TRIGGER & PALLET PANEL"
+titleLabel.Parent = header
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 26, 0, 26)
+closeBtn.Position = UDim2.new(1, -33, 0.5, -13)
+closeBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 13
+closeBtn.TextColor3 = Color3.fromRGB(210, 215, 230)
+closeBtn.Text = "×"
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+do
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = menuFrame.Position
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			menuFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+end
+
+local function setMenuVisible(state)
+	menuOpen = state
+	listeningTarget = nil
+	menuFrame.Visible = menuOpen
+	refreshBindButtons()
+end
+
+closeBtn.MouseButton1Click:Connect(function()
+	setMenuVisible(false)
+end)
+
+-- Конструктор компактного переключателя (ползунок вкл/выкл бинда)
+local function createBindSwitch(parent, initialState, onToggle)
+	local swBtn = Instance.new("TextButton")
+	swBtn.Size = UDim2.new(0, 42, 0, 22)
+	swBtn.Position = UDim2.new(1, -42, 0.5, -11)
+	swBtn.BackgroundColor3 = initialState and Color3.fromRGB(45, 115, 78) or Color3.fromRGB(38, 42, 56)
+	swBtn.Text = ""
+	swBtn.AutoButtonColor = false
+	swBtn.Parent = parent
+	Instance.new("UICorner", swBtn).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 16, 0, 16)
+	knob.Position = initialState and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = swBtn
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local function setVisual(active)
+		TweenService:Create(swBtn, TweenInfo.new(0.12), {
+			BackgroundColor3 = active and Color3.fromRGB(45, 115, 78) or Color3.fromRGB(38, 42, 56)
+		}):Play()
+		TweenService:Create(knob, TweenInfo.new(0.12), {
+			Position = active and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+		}):Play()
+	end
+
+	swBtn.MouseButton1Click:Connect(function()
+		onToggle()
+	end)
+
+	return {
+		SetState = setVisual
+	}
+end
+
+-- Строка 1: Клавиша захвата + кнопка бинда + переключатель отключения бинда
+local row1 = Instance.new("Frame")
+row1.Size = UDim2.new(1, -28, 0, 34)
+row1.Position = UDim2.new(0, 14, 0, 50)
+row1.BackgroundTransparency = 1
+row1.Parent = menuFrame
+
+local row1Lbl = Instance.new("TextLabel")
+row1Lbl.Size = UDim2.new(0.42, 0, 1, 0)
+row1Lbl.BackgroundTransparency = 1
+row1Lbl.Font = Enum.Font.GothamMedium
+row1Lbl.TextSize = 13
+row1Lbl.TextXAlignment = Enum.TextXAlignment.Left
+row1Lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+row1Lbl.Text = "Клавиша захвата"
+row1Lbl.Parent = row1
+
+triggerBindBtn = Instance.new("TextButton")
+triggerBindBtn.Size = UDim2.new(0, 118, 1, 0)
+triggerBindBtn.Position = UDim2.new(1, -168, 0, 0)
+triggerBindBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+triggerBindBtn.Font = Enum.Font.GothamBold
+triggerBindBtn.TextSize = 12
+triggerBindBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+triggerBindBtn.Text = "[ Q ]"
+triggerBindBtn.Parent = row1
+Instance.new("UICorner", triggerBindBtn).CornerRadius = UDim.new(0, 7)
+local tStroke = Instance.new("UIStroke", triggerBindBtn)
+tStroke.Color = Color3.fromRGB(255, 255, 255)
+tStroke.Transparency = 0.88
+
+triggerBindBtn.MouseButton1Click:Connect(function()
+	if not triggerBindEnabled then return end
+	listeningTarget = (listeningTarget == "trigger") and nil or "trigger"
+	refreshBindButtons()
+end)
+
+triggerSwitchUI = createBindSwitch(row1, triggerBindEnabled, function()
+	setTriggerBindEnabled(not triggerBindEnabled, true)
+end)
+
+-- Строка 2: Спавн паллета + кнопка бинда + переключатель отключения бинда
+local row2 = Instance.new("Frame")
+row2.Size = UDim2.new(1, -28, 0, 34)
+row2.Position = UDim2.new(0, 14, 0, 90)
+row2.BackgroundTransparency = 1
+row2.Parent = menuFrame
+
+local row2Lbl = Instance.new("TextLabel")
+row2Lbl.Size = UDim2.new(0.42, 0, 1, 0)
+row2Lbl.BackgroundTransparency = 1
+row2Lbl.Font = Enum.Font.GothamMedium
+row2Lbl.TextSize = 13
+row2Lbl.TextXAlignment = Enum.TextXAlignment.Left
+row2Lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+row2Lbl.Text = "Спавн паллета"
+row2Lbl.Parent = row2
+
+palletBindBtn = Instance.new("TextButton")
+palletBindBtn.Size = UDim2.new(0, 118, 1, 0)
+palletBindBtn.Position = UDim2.new(1, -168, 0, 0)
+palletBindBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+palletBindBtn.Font = Enum.Font.GothamBold
+palletBindBtn.TextSize = 12
+palletBindBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+palletBindBtn.Text = "[ Tab ]"
+palletBindBtn.Parent = row2
+Instance.new("UICorner", palletBindBtn).CornerRadius = UDim.new(0, 7)
+local pStroke = Instance.new("UIStroke", palletBindBtn)
+pStroke.Color = Color3.fromRGB(255, 255, 255)
+pStroke.Transparency = 0.88
+
+palletBindBtn.MouseButton1Click:Connect(function()
+	if not palletBindEnabled then return end
+	listeningTarget = (listeningTarget == "pallet") and nil or "pallet"
+	refreshBindButtons()
+end)
+
+palletSwitchUI = createBindSwitch(row2, palletBindEnabled, function()
+	setPalletBindEnabled(not palletBindEnabled, true)
+end)
+
+-- Конструктор ползунков
+local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialVal, onValueChanged)
+	local container = Instance.new("Frame")
+	container.Size = UDim2.new(1, -28, 0, 56)
+	container.Position = UDim2.new(0, 14, 0, yPos)
+	container.BackgroundTransparency = 1
+	container.Parent = parent
+
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 22)
+	topBar.BackgroundTransparency = 1
+	topBar.Parent = container
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.7, 0, 1, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 13
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+	lbl.Text = titleText
+	lbl.Parent = topBar
+
+	local valLbl = Instance.new("TextLabel")
+	valLbl.Size = UDim2.new(0.3, 0, 1, 0)
+	valLbl.Position = UDim2.new(0.7, 0, 0, 0)
+	valLbl.BackgroundTransparency = 1
+	valLbl.Font = Enum.Font.GothamBold
+	valLbl.TextSize = 13
+	valLbl.TextXAlignment = Enum.TextXAlignment.Right
+	valLbl.TextColor3 = Color3.fromRGB(130, 165, 255)
+	valLbl.Text = tostring(initialVal)
+	valLbl.Parent = topBar
+
+	local hitbox = Instance.new("TextButton")
+	hitbox.Size = UDim2.new(1, 0, 0, 28)
+	hitbox.Position = UDim2.new(0, 0, 0, 24)
+	hitbox.BackgroundTransparency = 1
+	hitbox.Text = ""
+	hitbox.AutoButtonColor = false
+	hitbox.Parent = container
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, 0, 0, 6)
+	track.Position = UDim2.new(0, 0, 0.5, -3)
+	track.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	track.BorderSizePixel = 0
+	track.Parent = hitbox
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local ratio = (initialVal - minVal) / (maxVal - minVal)
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(ratio, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(105, 145, 255)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 14, 0, 14)
+	knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local sliding = false
+	local function setFromX(posX)
+		local absX = track.AbsolutePosition.X
+		local absW = track.AbsoluteSize.X
+		if absW <= 0 then return end
+		local r = math.clamp((posX - absX) / absW, 0, 1)
+		local v = math.clamp(math.floor((minVal + r * (maxVal - minVal)) + 0.5), minVal, maxVal)
+		onValueChanged(v, false)
+	end
+
+	hitbox.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			sliding = true
+			setFromX(input.Position.X)
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+			setFromX(input.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and sliding then
+			sliding = false
+			saveConfig()
+		end
+	end))
+
+	return valLbl, fill, knob
+end
+
+-- Строка 3: Дистанция захвата
+distValueLabel, distFill, distKnob = createSliderRow(
+	menuFrame,
+	132,
+	"Дистанция захвата",
+	MIN_DISTANCE,
+	MAX_DISTANCE_LIMIT,
+	MAX_DISTANCE,
+	applyMaxDistance
+)
+
+-- Строка 4: FOV + кнопка LOCK
+local fovRow = Instance.new("Frame")
+fovRow.Size = UDim2.new(1, -28, 0, 74)
+fovRow.Position = UDim2.new(0, 14, 0, 194)
+fovRow.BackgroundTransparency = 1
+fovRow.Parent = menuFrame
+
+local fovTop = Instance.new("Frame")
+fovTop.Size = UDim2.new(1, 0, 0, 24)
+fovTop.BackgroundTransparency = 1
+fovTop.Parent = fovRow
+
+local fovTitle = Instance.new("TextLabel")
+fovTitle.Size = UDim2.new(0.42, 0, 1, 0)
+fovTitle.BackgroundTransparency = 1
+fovTitle.Font = Enum.Font.GothamMedium
+fovTitle.TextSize = 13
+fovTitle.TextXAlignment = Enum.TextXAlignment.Left
+fovTitle.TextColor3 = Color3.fromRGB(205, 212, 228)
+fovTitle.Text = "FOV"
+fovTitle.Parent = fovTop
+
+fovValueLabel = Instance.new("TextLabel")
+fovValueLabel.Size = UDim2.new(0.20, 0, 1, 0)
+fovValueLabel.Position = UDim2.new(0.42, 0, 0, 0)
+fovValueLabel.BackgroundTransparency = 1
+fovValueLabel.Font = Enum.Font.GothamBold
+fovValueLabel.TextSize = 13
+fovValueLabel.TextColor3 = Color3.fromRGB(130, 165, 255)
+fovValueLabel.Text = tostring(currentFOV)
+fovValueLabel.Parent = fovTop
+
+fovToggleBtn = Instance.new("TextButton")
+fovToggleBtn.Size = UDim2.new(0.36, 0, 1, 0)
+fovToggleBtn.Position = UDim2.new(0.64, 0, 0, 0)
+fovToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 78, 52)
+fovToggleBtn.Font = Enum.Font.GothamBold
+fovToggleBtn.TextSize = 11
+fovToggleBtn.TextColor3 = COLOR_ON
+fovToggleBtn.Text = "LOCK: ON"
+fovToggleBtn.Parent = fovTop
+Instance.new("UICorner", fovToggleBtn).CornerRadius = UDim.new(0, 6)
+
+fovToggleBtn.MouseButton1Click:Connect(function()
+	fovEnabled = not fovEnabled
+	refreshFovToggleBtn()
+	if fovEnabled then
+		applyFOV(currentFOV, false)
+	end
+	saveConfig()
+end)
+
+local fovHitbox = Instance.new("TextButton")
+fovHitbox.Size = UDim2.new(1, 0, 0, 28)
+fovHitbox.Position = UDim2.new(0, 0, 0, 32)
+fovHitbox.BackgroundTransparency = 1
+fovHitbox.Text = ""
+fovHitbox.AutoButtonColor = false
+fovHitbox.Parent = fovRow
+
+local fovTrack = Instance.new("Frame")
+fovTrack.Size = UDim2.new(1, 0, 0, 6)
+fovTrack.Position = UDim2.new(0, 0, 0.5, -3)
+fovTrack.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+fovTrack.BorderSizePixel = 0
+fovTrack.Parent = fovHitbox
+Instance.new("UICorner", fovTrack).CornerRadius = UDim.new(1, 0)
+
+local fovInitRatio = (currentFOV - MIN_FOV) / (MAX_FOV - MIN_FOV)
+fovFill = Instance.new("Frame")
+fovFill.Size = UDim2.new(fovInitRatio, 0, 1, 0)
+fovFill.BackgroundColor3 = Color3.fromRGB(105, 145, 255)
+fovFill.BorderSizePixel = 0
+fovFill.Parent = fovTrack
+Instance.new("UICorner", fovFill).CornerRadius = UDim.new(1, 0)
+
+fovKnob = Instance.new("Frame")
+fovKnob.Size = UDim2.new(0, 14, 0, 14)
+fovKnob.Position = UDim2.new(fovInitRatio, 0, 0.5, 0)
+fovKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+fovKnob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+fovKnob.BorderSizePixel = 0
+fovKnob.Parent = fovTrack
+Instance.new("UICorner", fovKnob).CornerRadius = UDim.new(1, 0)
+
+do
+	local sliding = false
+	local function updateFovFromX(posX)
+		local absX = fovTrack.AbsolutePosition.X
+		local absW = fovTrack.AbsoluteSize.X
+		if absW <= 0 then return end
+		local r = math.clamp((posX - absX) / absW, 0, 1)
+		applyFOV(MIN_FOV + r * (MAX_FOV - MIN_FOV), false)
+	end
+
+	fovHitbox.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			sliding = true
+			updateFovFromX(input.Position.X)
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+			updateFovFromX(input.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and sliding then
+			sliding = false
+			saveConfig()
+		end
+	end))
+end
+
+refreshFovToggleBtn()
+applyMaxDistance(MAX_DISTANCE, false)
+applyFOV(currentFOV, false)
+setTriggerBindEnabled(triggerBindEnabled, false)
+setPalletBindEnabled(palletBindEnabled, false)
+refreshBindButtons()
+
+-- // События GrabParts \\ --
+for _, obj in ipairs(Workspace:GetChildren()) do
+	if obj.Name == "GrabParts" then
+		grabPartsCount += 1
+	end
+end
+
+table.insert(connections, Workspace.ChildAdded:Connect(function(child)
+	if child.Name == "GrabParts" then
+		grabPartsCount += 1
+		lastConfirmTime = os.clock()
+		if triggerBindEnabled and enabled then
+			isHolding = true
+			refreshStatusUI()
+		end
+	end
+end))
+
+table.insert(connections, Workspace.ChildRemoved:Connect(function(child)
+	if child.Name == "GrabParts" then
+		grabPartsCount = math.max(0, grabPartsCount - 1)
+		if grabPartsCount == 0 and isHolding then
+			task.delay(RELEASE_GRACE_TIME, function()
+				if grabPartsCount == 0 then
+					isHolding = false
+					refreshStatusUI()
+				end
+			end)
+		end
+	end
+end))
+
+-- // Ввод и бинды \\ --
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if input.KeyCode == MENU_TOGGLE_KEY then
+		setMenuVisible(not menuOpen)
+		return
+	end
+
+	if listeningTarget then
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local kc = input.KeyCode
+			if kc == Enum.KeyCode.Escape or kc == Enum.KeyCode.Backspace then
+				if listeningTarget == "trigger" then
+					triggerKeyCode = nil
+					enabled = false
+					isHolding = false
+					setScanning(false)
+				elseif listeningTarget == "pallet" then
+					palletKeyCode = nil
+				end
+			else
+				if listeningTarget == "trigger" then
+					triggerKeyCode = kc
+				elseif listeningTarget == "pallet" then
+					palletKeyCode = kc
+				end
+			end
+			listeningTarget = nil
+			refreshBindButtons()
+			saveConfig()
+		end
+		return
+	end
+
+	if gameProcessed then return end
+
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if triggerBindEnabled and triggerKeyCode and input.KeyCode == triggerKeyCode then
+			enabled = not enabled
+			isHolding = false
+			invalidateCache()
+			setScanning(enabled)
+			refreshStatusUI()
+		elseif palletBindEnabled and palletKeyCode and input.KeyCode == palletKeyCode then
+			spawnPalletFront()
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if not triggerBindEnabled or not enabled or isClicking then return end
+		if isHolding then
+			task.delay(GRAB_CONFIRM_TIMEOUT, function()
+				if grabPartsCount == 0 then
+					isHolding = false
+					refreshStatusUI()
+				end
+			end)
+		elseif isTargetValid(Mouse.Target) then
+			isHolding = true
+			lastConfirmTime = os.clock()
+			refreshStatusUI()
+		end
+	end
+end))
+
+-- // Функция выгрузки \\ --
+_G.CleanupAutoGrab = function()
+	enabled = false
+	isHolding = false
+	isClicking = false
+	listeningTarget = nil
+	setScanning(false)
+	invalidateCache()
+
+	if fovConn then
+		fovConn:Disconnect()
+		fovConn = nil
+	end
+	for _, conn in ipairs(connections) do
+		if conn.Connected then
+			conn:Disconnect()
+		end
+	end
+	table.clear(connections)
+
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+	end
+end
