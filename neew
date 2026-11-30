@@ -11,6 +11,7 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
 
 local LocalPlayer = Players.LocalPlayer
 local Mouse = LocalPlayer:GetMouse()
@@ -66,6 +67,7 @@ local COLOR_HOLD = Color3.fromRGB(255, 200, 65)
 -- // Состояние \\ --
 local triggerBindEnabled = true
 local palletBindEnabled = true
+local statsOverlayEnabled = false
 
 local enabled = false
 local isHolding = false
@@ -95,6 +97,9 @@ local cachedAnchor = nil
 local connections = {}
 local scanConn = nil
 local fovConn = nil
+local frameCounterConn = nil
+local statsThread = nil
+local statsActive = true
 
 -- // Сохранение и загрузка конфига \\ --
 local CONFIG_FILE = "himeno_grab_hub_config.json"
@@ -124,6 +129,7 @@ local function saveConfig()
 			palletKey = keyCodeToConfigName(palletKeyCode),
 			triggerBindEnabled = triggerBindEnabled,
 			palletBindEnabled = palletBindEnabled,
+			statsOverlayEnabled = statsOverlayEnabled,
 			fov = currentFOV,
 			fovEnabled = fovEnabled,
 			maxDistance = MAX_DISTANCE,
@@ -151,6 +157,9 @@ local function loadConfig()
 		end
 		if type(data.palletBindEnabled) == "boolean" then
 			palletBindEnabled = data.palletBindEnabled
+		end
+		if type(data.statsOverlayEnabled) == "boolean" then
+			statsOverlayEnabled = data.statsOverlayEnabled
 		end
 		if type(data.fov) == "number" then
 			currentFOV = math.clamp(math.floor(data.fov + 0.5), MIN_FOV, MAX_FOV)
@@ -218,10 +227,14 @@ task.spawn(function()
 	end
 end)
 
--- // UI ссылки и управление состоянием \\ --
+-- // UI ссылки \\ --
 local statusLabel = nil
 local statusAccent = nil
 local statusSubLabel = nil
+local statsBar = nil
+local statsTextLabel = nil
+local statsSwitchUI = nil
+
 local menuFrame = nil
 local triggerBindBtn = nil
 local palletBindBtn = nil
@@ -234,125 +247,6 @@ local fovToggleBtn = nil
 local distValueLabel = nil
 local distFill = nil
 local distKnob = nil
-
-local function setScanning(state)
-	if state and not scanConn then
-		scanConn = RunService.RenderStepped:Connect(function()
-			if not enabled or isClicking then return end
-			if myHum and myHum.Health <= 0 then
-				if isHolding then
-					isHolding = false
-					if statusLabel and statusLabel.Parent then
-						-- обновится ниже
-					end
-				end
-				return
-			end
-
-			local now = os.clock()
-
-			if isHolding and grabPartsCount == 0 and (now - lastConfirmTime) > GRAB_CONFIRM_TIMEOUT then
-				isHolding = false
-			end
-
-			if isHolding then return end
-			if (now - lastClickTime) < RETRY_COOLDOWN then return end
-
-			if cachedPart == Mouse.Target and cachedPart ~= nil then
-				if cachedValid then
-					if cachedHumanoid and cachedHumanoid.Health <= 0 then
-						cachedValid = false
-					else
-						local anchorPos = (cachedAnchor and cachedAnchor.Parent) and cachedAnchor.Position or cachedPart.Position
-						if myRoot and (myRoot.Position - anchorPos).Magnitude <= MAX_DISTANCE then
-							isHolding = true
-							lastConfirmTime = now
-							-- клик ниже
-						end
-					end
-				end
-			else
-				if myRoot and myChar and Mouse.Target and Mouse.Target.Parent then
-					local part = Mouse.Target
-					if (myRoot.Position - part.Position).Magnitude > (MAX_DISTANCE + 15) then
-						invalidateCache()
-					else
-						local valid, anchor, hum = false, nil, nil
-						if not part:IsDescendantOf(myChar) then
-							local partName = string.lower(part.Name)
-							if not containsAny(partName, IGNORED_NAMES) then
-								if containsAny(partName, KEYWORDS) then
-									valid, anchor = true, part
-								else
-									local model = part:FindFirstAncestorOfClass("Model")
-									if model and model ~= myChar then
-										local modelName = string.lower(model.Name)
-										if not string.find(modelName, "pallet", 1, true) then
-											local h = model:FindFirstChildOfClass("Humanoid")
-											if h then
-												if h.Health > 0 then
-													valid, anchor, hum = true, (model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or part), h
-												end
-											elseif containsAny(modelName, KEYWORDS) then
-												valid, anchor = true, (model.PrimaryPart or part)
-											else
-												local parent = model.Parent
-												if parent and parent ~= Workspace then
-													local parentName = string.lower(parent.Name)
-													if not string.find(parentName, "pallet", 1, true) and containsAny(parentName, KEYWORDS) then
-														valid, anchor = true, part
-													end
-												end
-											end
-										end
-									end
-								end
-							end
-						end
-
-						cachedPart = part
-						cachedValid = valid
-						cachedAnchor = anchor
-						cachedHumanoid = hum
-
-						if valid and anchor and (myRoot.Position - anchor.Position).Magnitude <= MAX_DISTANCE then
-							isHolding = true
-							lastConfirmTime = now
-						end
-					end
-				end
-			end
-
-			if isHolding and (os.clock() - lastConfirmTime) < 0.02 then
-				isClicking = true
-				lastClickTime = os.clock()
-				task.spawn(function()
-					local hasNative = (type(mouse1press) == "function" and type(mouse1release) == "function")
-					local ok = pcall(function()
-						if hasNative then
-							mouse1press()
-							task.wait(CLICK_HOLD_TIME)
-							mouse1release()
-						else
-							local x, y = Mouse.X, Mouse.Y
-							VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-							task.wait(CLICK_HOLD_TIME)
-							VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
-						end
-					end)
-					if not ok and hasNative then
-						pcall(mouse1release)
-					end
-					task.wait(0.03)
-					isClicking = false
-				end)
-			end
-		end)
-	elseif not state and scanConn then
-		scanConn:Disconnect()
-		scanConn = nil
-	end
-end
 
 local function refreshStatusUI()
 	if not statusLabel or not statusLabel.Parent then return end
@@ -377,6 +271,224 @@ local function refreshStatusUI()
 	end
 	if statusSubLabel then
 		statusSubLabel.Text = string.format("Паллет: [%s] • Дист: %d • FOV: %d • [RShift]", pKey, MAX_DISTANCE, currentFOV)
+	end
+end
+
+-- // Улучшенная логика проверки цели и сканирования \\ --
+local function evaluateTarget(part)
+	if not part or not part.Parent or not myRoot or not myChar then
+		return false, nil, nil
+	end
+	if myHum and myHum.Health <= 0 then
+		return false, nil, nil
+	end
+	if part:IsDescendantOf(myChar) then
+		return false, nil, nil
+	end
+
+	local partName = string.lower(part.Name)
+	if containsAny(partName, IGNORED_NAMES) then
+		return false, nil, nil
+	end
+	if containsAny(partName, KEYWORDS) then
+		return true, part, nil
+	end
+
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and model ~= myChar then
+		local modelName = string.lower(model.Name)
+		if string.find(modelName, "pallet", 1, true) then
+			return false, nil, nil
+		end
+
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if hum then
+			if hum.Health <= 0 then
+				return false, nil, nil
+			end
+			local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or part
+			return true, root, hum
+		end
+
+		if containsAny(modelName, KEYWORDS) then
+			local root = model.PrimaryPart or part
+			return true, root, nil
+		end
+
+		local parent = model.Parent
+		if parent and parent ~= Workspace then
+			local parentName = string.lower(parent.Name)
+			if not string.find(parentName, "pallet", 1, true) and containsAny(parentName, KEYWORDS) then
+				return true, part, nil
+			end
+		end
+	end
+
+	return false, nil, nil
+end
+
+local function isTargetValid(part)
+	if not triggerBindEnabled or not part or not part.Parent or not myRoot or not myChar then
+		return false
+	end
+	if myHum and myHum.Health <= 0 then
+		return false
+	end
+
+	if part == cachedPart then
+		if not cachedValid then
+			return false
+		end
+		if cachedHumanoid and cachedHumanoid.Health <= 0 then
+			cachedValid = false
+			return false
+		end
+		local anchorPos = (cachedAnchor and cachedAnchor.Parent) and cachedAnchor.Position or part.Position
+		return (myRoot.Position - anchorPos).Magnitude <= MAX_DISTANCE
+	end
+
+	if (myRoot.Position - part.Position).Magnitude > (MAX_DISTANCE + 15) then
+		invalidateCache()
+		return false
+	end
+
+	local valid, anchor, hum = evaluateTarget(part)
+	cachedPart = part
+	cachedValid = valid
+	cachedAnchor = anchor
+	cachedHumanoid = hum
+
+	if not valid or not anchor then
+		return false
+	end
+
+	return (myRoot.Position - anchor.Position).Magnitude <= MAX_DISTANCE
+end
+
+local hasNativeMouse = (type(mouse1press) == "function" and type(mouse1release) == "function")
+
+local function triggerClick()
+	if isClicking then return end
+	isClicking = true
+	lastClickTime = os.clock()
+
+	task.spawn(function()
+		local ok = pcall(function()
+			if hasNativeMouse then
+				mouse1press()
+				task.wait(CLICK_HOLD_TIME)
+				mouse1release()
+			else
+				local x, y = Mouse.X, Mouse.Y
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+				task.wait(CLICK_HOLD_TIME)
+				VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			end
+		end)
+		if not ok and hasNativeMouse then
+			pcall(mouse1release)
+		end
+		task.wait(0.03)
+		isClicking = false
+	end)
+end
+
+local function setScanning(state)
+	if state and not scanConn then
+		scanConn = RunService.RenderStepped:Connect(function()
+			if not triggerBindEnabled or not enabled or isClicking then return end
+			if myHum and myHum.Health <= 0 then
+				if isHolding then
+					isHolding = false
+					refreshStatusUI()
+				end
+				return
+			end
+
+			local now = os.clock()
+
+			if isHolding and grabPartsCount == 0 and (now - lastConfirmTime) > GRAB_CONFIRM_TIMEOUT then
+				isHolding = false
+				refreshStatusUI()
+			end
+
+			if isHolding then return end
+			if (now - lastClickTime) < RETRY_COOLDOWN then return end
+
+			if isTargetValid(Mouse.Target) then
+				isHolding = true
+				lastConfirmTime = now
+				refreshStatusUI()
+				triggerClick()
+			end
+		end)
+	elseif not state and scanConn then
+		scanConn:Disconnect()
+		scanConn = nil
+	end
+end
+
+-- // Счётчик FPS и Ping // --
+local pingItem = nil
+pcall(function()
+	pingItem = Stats.Network.ServerStatsItem["Data Ping"]
+end)
+
+local framesAccumulated = 0
+frameCounterConn = RunService.RenderStepped:Connect(function()
+	if statsOverlayEnabled then
+		framesAccumulated += 1
+	end
+end)
+
+statsThread = task.spawn(function()
+	local lastTick = os.clock()
+	while statsActive do
+		task.wait(0.5)
+		if statsOverlayEnabled and statsTextLabel and statsTextLabel.Parent then
+			local now = os.clock()
+			local elapsed = math.max(0.05, now - lastTick)
+			local fps = math.floor((framesAccumulated / elapsed) + 0.5)
+			framesAccumulated = 0
+			lastTick = now
+
+			local ping = 0
+			if pingItem then
+				local ok, val = pcall(function()
+					return pingItem:GetValue()
+				end)
+				if ok and type(val) == "number" then
+					ping = math.floor(val + 0.5)
+				end
+			end
+			if ping <= 0 then
+				local ok, netPing = pcall(function()
+					return LocalPlayer:GetNetworkPing()
+				end)
+				if ok and type(netPing) == "number" then
+					ping = math.floor((netPing * 1000) + 0.5)
+				end
+			end
+
+			statsTextLabel.Text = string.format("FPS: %d  |  Ping: %d ms", fps, ping)
+		else
+			framesAccumulated = 0
+			lastTick = os.clock()
+		end
+	end
+end)
+
+local function setStatsOverlayEnabled(state, shouldSave)
+	statsOverlayEnabled = state
+	framesAccumulated = 0
+	if statsBar and statsBar.Parent then
+		statsBar.Visible = statsOverlayEnabled
+	end
+	if statsSwitchUI and statsSwitchUI.SetState then
+		statsSwitchUI.SetState(statsOverlayEnabled)
+	end
+	if shouldSave then
+		saveConfig()
 	end
 end
 
@@ -588,44 +700,6 @@ local function spawnPalletFront()
 	end)
 end
 
--- // Проверка цели (для ручного клика) \\ --
-local function isTargetValid(part)
-	if not triggerBindEnabled or not part or not part.Parent or not myRoot or not myChar then
-		return false
-	end
-	if myHum and myHum.Health <= 0 then
-		return false
-	end
-	if part:IsDescendantOf(myChar) then
-		return false
-	end
-	if (myRoot.Position - part.Position).Magnitude > MAX_DISTANCE then
-		return false
-	end
-	local partName = string.lower(part.Name)
-	if containsAny(partName, IGNORED_NAMES) then
-		return false
-	end
-	if containsAny(partName, KEYWORDS) then
-		return true
-	end
-	local model = part:FindFirstAncestorOfClass("Model")
-	if model and model ~= myChar then
-		local modelName = string.lower(model.Name)
-		if string.find(modelName, "pallet", 1, true) then
-			return false
-		end
-		local hum = model:FindFirstChildOfClass("Humanoid")
-		if hum then
-			return hum.Health > 0
-		end
-		if containsAny(modelName, KEYWORDS) then
-			return true
-		end
-	end
-	return false
-end
-
 -- // Построение UI \\ --
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "HimenoGrabHubGui"
@@ -634,7 +708,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
 
--- 1. Индикатор статуса захвата
+-- 1. Индикатор статуса захвата + опциональный блок FPS/Ping
 local statusCard = Instance.new("Frame")
 statusCard.Name = "StatusCard"
 statusCard.Size = UDim2.new(0, 276, 0, 48)
@@ -680,6 +754,31 @@ statusSubLabel.TextColor3 = Color3.fromRGB(155, 162, 180)
 statusSubLabel.Text = "Паллет: [Tab] • Дист: 20 • FOV: 120 • [RShift]"
 statusSubLabel.Parent = statusCard
 
+statsBar = Instance.new("Frame")
+statsBar.Name = "StatsOverlay"
+statsBar.Size = UDim2.new(1, 0, 0, 26)
+statsBar.Position = UDim2.new(0, 0, 1, 6)
+statsBar.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+statsBar.BackgroundTransparency = 0.14
+statsBar.BorderSizePixel = 0
+statsBar.Visible = statsOverlayEnabled
+statsBar.Parent = statusCard
+Instance.new("UICorner", statsBar).CornerRadius = UDim.new(0, 8)
+local statsStroke = Instance.new("UIStroke", statsBar)
+statsStroke.Color = Color3.fromRGB(255, 255, 255)
+statsStroke.Transparency = 0.9
+statsStroke.Thickness = 1
+
+statsTextLabel = Instance.new("TextLabel")
+statsTextLabel.Size = UDim2.new(1, -16, 1, 0)
+statsTextLabel.Position = UDim2.new(0, 8, 0, 0)
+statsTextLabel.BackgroundTransparency = 1
+statsTextLabel.Font = Enum.Font.GothamBold
+statsTextLabel.TextSize = 12
+statsTextLabel.TextColor3 = Color3.fromRGB(180, 195, 225)
+statsTextLabel.Text = "FPS: ...  |  Ping: ... ms"
+statsTextLabel.Parent = statsBar
+
 do
 	local dragging = false
 	local dragStart = nil
@@ -715,8 +814,8 @@ end
 -- 2. Меню управления на RightShift
 menuFrame = Instance.new("Frame")
 menuFrame.Name = "ControlMenu"
-menuFrame.Size = UDim2.new(0, 326, 0, 278)
-menuFrame.Position = UDim2.new(0.5, -163, 0.5, -139)
+menuFrame.Size = UDim2.new(0, 326, 0, 316)
+menuFrame.Position = UDim2.new(0.5, -163, 0.5, -158)
 menuFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 menuFrame.BackgroundTransparency = 0.06
 menuFrame.BorderSizePixel = 0
@@ -808,7 +907,6 @@ closeBtn.MouseButton1Click:Connect(function()
 	setMenuVisible(false)
 end)
 
--- Конструктор компактного переключателя (ползунок вкл/выкл бинда)
 local function createBindSwitch(parent, initialState, onToggle)
 	local swBtn = Instance.new("TextButton")
 	swBtn.Size = UDim2.new(0, 42, 0, 22)
@@ -845,10 +943,10 @@ local function createBindSwitch(parent, initialState, onToggle)
 	}
 end
 
--- Строка 1: Клавиша захвата + кнопка бинда + переключатель отключения бинда
+-- Строка 1: Клавиша захвата + бинд + свитч
 local row1 = Instance.new("Frame")
 row1.Size = UDim2.new(1, -28, 0, 34)
-row1.Position = UDim2.new(0, 14, 0, 50)
+row1.Position = UDim2.new(0, 14, 0, 48)
 row1.BackgroundTransparency = 1
 row1.Parent = menuFrame
 
@@ -886,10 +984,10 @@ triggerSwitchUI = createBindSwitch(row1, triggerBindEnabled, function()
 	setTriggerBindEnabled(not triggerBindEnabled, true)
 end)
 
--- Строка 2: Спавн паллета + кнопка бинда + переключатель отключения бинда
+-- Строка 2: Спавн паллета + бинд + свитч
 local row2 = Instance.new("Frame")
 row2.Size = UDim2.new(1, -28, 0, 34)
-row2.Position = UDim2.new(0, 14, 0, 90)
+row2.Position = UDim2.new(0, 14, 0, 86)
 row2.BackgroundTransparency = 1
 row2.Parent = menuFrame
 
@@ -927,16 +1025,37 @@ palletSwitchUI = createBindSwitch(row2, palletBindEnabled, function()
 	setPalletBindEnabled(not palletBindEnabled, true)
 end)
 
+-- Строка 3: Отображение FPS и Ping
+local rowStats = Instance.new("Frame")
+rowStats.Size = UDim2.new(1, -28, 0, 30)
+rowStats.Position = UDim2.new(0, 14, 0, 124)
+rowStats.BackgroundTransparency = 1
+rowStats.Parent = menuFrame
+
+local rowStatsLbl = Instance.new("TextLabel")
+rowStatsLbl.Size = UDim2.new(0.75, 0, 1, 0)
+rowStatsLbl.BackgroundTransparency = 1
+rowStatsLbl.Font = Enum.Font.GothamMedium
+rowStatsLbl.TextSize = 13
+rowStatsLbl.TextXAlignment = Enum.TextXAlignment.Left
+rowStatsLbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+rowStatsLbl.Text = "Отображать FPS и Ping"
+rowStatsLbl.Parent = rowStats
+
+statsSwitchUI = createBindSwitch(rowStats, statsOverlayEnabled, function()
+	setStatsOverlayEnabled(not statsOverlayEnabled, true)
+end)
+
 -- Конструктор ползунков
 local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialVal, onValueChanged)
 	local container = Instance.new("Frame")
-	container.Size = UDim2.new(1, -28, 0, 56)
+	container.Size = UDim2.new(1, -28, 0, 52)
 	container.Position = UDim2.new(0, 14, 0, yPos)
 	container.BackgroundTransparency = 1
 	container.Parent = parent
 
 	local topBar = Instance.new("Frame")
-	topBar.Size = UDim2.new(1, 0, 0, 22)
+	topBar.Size = UDim2.new(1, 0, 0, 20)
 	topBar.BackgroundTransparency = 1
 	topBar.Parent = container
 
@@ -962,8 +1081,8 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	valLbl.Parent = topBar
 
 	local hitbox = Instance.new("TextButton")
-	hitbox.Size = UDim2.new(1, 0, 0, 28)
-	hitbox.Position = UDim2.new(0, 0, 0, 24)
+	hitbox.Size = UDim2.new(1, 0, 0, 26)
+	hitbox.Position = UDim2.new(0, 0, 0, 22)
 	hitbox.BackgroundTransparency = 1
 	hitbox.Text = ""
 	hitbox.AutoButtonColor = false
@@ -1027,10 +1146,10 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	return valLbl, fill, knob
 end
 
--- Строка 3: Дистанция захвата
+-- Строка 4: Дистанция захвата
 distValueLabel, distFill, distKnob = createSliderRow(
 	menuFrame,
-	132,
+	160,
 	"Дистанция захвата",
 	MIN_DISTANCE,
 	MAX_DISTANCE_LIMIT,
@@ -1038,10 +1157,10 @@ distValueLabel, distFill, distKnob = createSliderRow(
 	applyMaxDistance
 )
 
--- Строка 4: FOV + кнопка LOCK
+-- Строка 5: FOV + кнопка LOCK
 local fovRow = Instance.new("Frame")
-fovRow.Size = UDim2.new(1, -28, 0, 74)
-fovRow.Position = UDim2.new(0, 14, 0, 194)
+fovRow.Size = UDim2.new(1, -28, 0, 68)
+fovRow.Position = UDim2.new(0, 14, 0, 218)
 fovRow.BackgroundTransparency = 1
 fovRow.Parent = menuFrame
 
@@ -1092,7 +1211,7 @@ end)
 
 local fovHitbox = Instance.new("TextButton")
 fovHitbox.Size = UDim2.new(1, 0, 0, 28)
-fovHitbox.Position = UDim2.new(0, 0, 0, 32)
+fovHitbox.Position = UDim2.new(0, 0, 0, 30)
 fovHitbox.BackgroundTransparency = 1
 fovHitbox.Text = ""
 fovHitbox.AutoButtonColor = false
@@ -1159,6 +1278,7 @@ applyMaxDistance(MAX_DISTANCE, false)
 applyFOV(currentFOV, false)
 setTriggerBindEnabled(triggerBindEnabled, false)
 setPalletBindEnabled(palletBindEnabled, false)
+setStatsOverlayEnabled(statsOverlayEnabled, false)
 refreshBindButtons()
 
 -- // События GrabParts \\ --
@@ -1257,6 +1377,7 @@ end))
 
 -- // Функция выгрузки \\ --
 _G.CleanupAutoGrab = function()
+	statsActive = false
 	enabled = false
 	isHolding = false
 	isClicking = false
@@ -1264,6 +1385,14 @@ _G.CleanupAutoGrab = function()
 	setScanning(false)
 	invalidateCache()
 
+	if frameCounterConn then
+		frameCounterConn:Disconnect()
+		frameCounterConn = nil
+	end
+	if statsThread then
+		pcall(task.cancel, statsThread)
+		statsThread = nil
+	end
 	if fovConn then
 		fovConn:Disconnect()
 		fovConn = nil
