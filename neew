@@ -53,10 +53,22 @@ local MAX_FOV = 120
 local menuKeyCode = Enum.KeyCode.RightShift
 local triggerKeyCode = Enum.KeyCode.Q
 local palletKeyCode = Enum.KeyCode.Tab
-local currentLang = "en" -- "en" | "ru" (по умолчанию английский для новых пользователей)
+local currentLang = "en"
 
 local KEYWORDS = { "blobman", "little", "decoy", "mascot" }
 local IGNORED_NAMES = { "pallet", "baseplate", "floor" }
+
+local COLOR_PRESETS = {
+	{ name = "Violet", r = 208, g = 188, b = 255 },
+	{ name = "Mint", r = 126, g = 224, b = 205 },
+	{ name = "Amber", r = 255, g = 212, b = 102 },
+	{ name = "Rose", r = 255, g = 155, b = 180 },
+	{ name = "Blue", r = 144, g = 205, b = 255 },
+}
+
+local accentR = 208
+local accentG = 188
+local accentB = 255
 
 local LOCALE = {
 	en = {
@@ -80,6 +92,7 @@ local LOCALE = {
 		fovFree = "Free",
 		menuKey = "Menu Toggle Key",
 		language = "Language",
+		accentColor = "Accent Color (RGB)",
 		unloadBtn = "Unload Script",
 		pressKey = "Press key...",
 	},
@@ -104,6 +117,7 @@ local LOCALE = {
 		fovFree = "Свободен",
 		menuKey = "Клавиша меню",
 		language = "Язык / Language",
+		accentColor = "Акцентный цвет (RGB)",
 		unloadBtn = "Выгрузить скрипт",
 		pressKey = "Нажми клавишу...",
 	},
@@ -140,6 +154,10 @@ local M3 = {
 
 local SPRING_FAST = TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local TWEEN_SMOOTH = TweenInfo.new(0.16, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
+local TWEEN_WINDOW_OPEN = TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local TWEEN_WINDOW_CLOSE = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+local TWEEN_PAGE = TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local TWEEN_PRESS = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 local triggerBindEnabled = true
 local palletBindEnabled = true
@@ -157,8 +175,8 @@ local fovEnabled = true
 local currentFOV = DEFAULT_FOV
 local initialCameraFOV = nil
 local menuOpen = false
-local activePage = "main" -- "main" | "settings"
-local listeningTarget = nil -- "trigger" | "pallet" | "menu" | nil
+local activePage = "main"
+local listeningTarget = nil
 
 local myChar = LocalPlayer.Character
 local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
@@ -166,7 +184,6 @@ local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
 local currentCam = Workspace.CurrentCamera
 local spawnToyRemote = nil
 
--- Кэш проверки текущей детали мыши
 local cachedPart = nil
 local cachedValid = false
 local cachedHumanoid = nil
@@ -178,6 +195,7 @@ local fovConn = nil
 local frameCounterConn = nil
 local statsThread = nil
 local statsActive = true
+local windowAnimToken = 0
 
 local CONFIG_FILE = "himeno_grab_hub_config.json"
 
@@ -212,6 +230,9 @@ local function saveConfig()
 			fovEnabled = fovEnabled,
 			maxDistance = MAX_DISTANCE,
 			lang = currentLang,
+			accentR = accentR,
+			accentG = accentG,
+			accentB = accentB,
 		})
 		writefile(CONFIG_FILE, payload)
 	end)
@@ -258,10 +279,61 @@ local function loadConfig()
 		if data.lang == "en" or data.lang == "ru" then
 			currentLang = data.lang
 		end
+		if type(data.accentR) == "number" then
+			accentR = math.clamp(math.floor(data.accentR + 0.5), 0, 255)
+		end
+		if type(data.accentG) == "number" then
+			accentG = math.clamp(math.floor(data.accentG + 0.5), 0, 255)
+		end
+		if type(data.accentB) == "number" then
+			accentB = math.clamp(math.floor(data.accentB + 0.5), 0, 255)
+		end
 	end)
 end
 
 loadConfig()
+
+local function applyAccentPalette(r, g, b)
+	accentR = math.clamp(math.floor(r + 0.5), 0, 255)
+	accentG = math.clamp(math.floor(g + 0.5), 0, 255)
+	accentB = math.clamp(math.floor(b + 0.5), 0, 255)
+
+	M3.Primary = Color3.fromRGB(accentR, accentG, accentB)
+	M3.PrimaryContainer = Color3.fromRGB(
+		math.max(24, math.floor(accentR * 0.36 + 0.5)),
+		math.max(22, math.floor(accentG * 0.30 + 0.5)),
+		math.max(34, math.floor(accentB * 0.52 + 0.5))
+	)
+	M3.OnPrimaryContainer = Color3.fromRGB(
+		math.min(255, math.floor(accentR + (255 - accentR) * 0.45 + 0.5)),
+		math.min(255, math.floor(accentG + (255 - accentG) * 0.45 + 0.5)),
+		math.min(255, math.floor(accentB + (255 - accentB) * 0.45 + 0.5))
+	)
+end
+
+applyAccentPalette(accentR, accentG, accentB)
+
+local function attachButtonJuice(btn, baseScale)
+	local normalScale = baseScale or 1
+	local scale = Instance.new("UIScale")
+	scale.Scale = normalScale
+	scale.Parent = btn
+
+	btn.MouseEnter:Connect(function()
+		TweenService:Create(scale, TWEEN_PRESS, { Scale = normalScale * 1.03 }):Play()
+	end)
+	btn.MouseLeave:Connect(function()
+		TweenService:Create(scale, TWEEN_PRESS, { Scale = normalScale }):Play()
+	end)
+	btn.MouseButton1Down:Connect(function()
+		TweenService:Create(scale, TWEEN_PRESS, { Scale = normalScale * 0.95 }):Play()
+	end)
+	btn.MouseButton1Up:Connect(function()
+		TweenService:Create(scale, SPRING_FAST, { Scale = normalScale * 1.03 }):Play()
+	end)
+
+	return scale
+end
 
 local function keyToLabel(kc)
 	if not kc then return "NONE" end
@@ -323,8 +395,11 @@ local statsTextLabel = nil
 local statsSwitchUI = nil
 
 local menuFrame = nil
+local menuScale = nil
 local mainPageFrame = nil
 local settingsPageFrame = nil
+local mainCanvasGroup = nil
+local settingsCanvasGroup = nil
 local pageNavBtn = nil
 local titleLabel = nil
 
@@ -335,6 +410,7 @@ local distLbl = nil
 local fovTitle = nil
 local menuKeyLbl = nil
 local langLbl = nil
+local accentLbl = nil
 local unloadBtn = nil
 
 local triggerBindBtn = nil
@@ -352,6 +428,12 @@ local fovToggleBtn = nil
 local distValueLabel = nil
 local distFill = nil
 local distKnob = nil
+
+local accentPreview = nil
+local rValLbl, rFill, rKnob = nil, nil, nil
+local gValLbl, gFill, gKnob = nil, nil, nil
+local bValLbl, bFill, bKnob = nil, nil, nil
+local presetButtons = {}
 
 local lastFps = nil
 local lastPing = nil
@@ -465,6 +547,105 @@ local function refreshLangButtons()
 	end
 end
 
+local function syncRgbControls()
+	local rRatio = accentR / 255
+	local gRatio = accentG / 255
+	local bRatio = accentB / 255
+
+	if rValLbl and rValLbl.Parent then rValLbl.Text = tostring(accentR) end
+	if rFill and rFill.Parent then rFill.Size = UDim2.new(rRatio, 0, 1, 0) end
+	if rKnob and rKnob.Parent then rKnob.Position = UDim2.new(rRatio, 0, 0.5, 0) end
+
+	if gValLbl and gValLbl.Parent then gValLbl.Text = tostring(accentG) end
+	if gFill and gFill.Parent then gFill.Size = UDim2.new(gRatio, 0, 1, 0) end
+	if gKnob and gKnob.Parent then gKnob.Position = UDim2.new(gRatio, 0, 0.5, 0) end
+
+	if bValLbl and bValLbl.Parent then bValLbl.Text = tostring(accentB) end
+	if bFill and bFill.Parent then bFill.Size = UDim2.new(bRatio, 0, 1, 0) end
+	if bKnob and bKnob.Parent then bKnob.Position = UDim2.new(bRatio, 0, 0.5, 0) end
+
+	if accentPreview and accentPreview.Parent then
+		TweenService:Create(accentPreview, TWEEN_SMOOTH, { BackgroundColor3 = M3.Primary }):Play()
+	end
+
+	for _, entry in ipairs(presetButtons) do
+		if entry.btn and entry.btn.Parent then
+			local matched = (accentR == entry.r and accentG == entry.g and accentB == entry.b)
+			TweenService:Create(entry.btn, TWEEN_SMOOTH, {
+				BackgroundColor3 = matched and M3.PrimaryContainer or M3.SurfaceContainerHighest,
+				TextColor3 = matched and M3.OnPrimaryContainer or M3.OnSurfaceVariant,
+			}):Play()
+		end
+	end
+end
+
+local function refreshAccentVisuals()
+	if statsTextLabel and statsTextLabel.Parent then
+		TweenService:Create(statsTextLabel, TWEEN_SMOOTH, { TextColor3 = M3.Primary }):Play()
+	end
+	if pageNavBtn and pageNavBtn.Parent then
+		TweenService:Create(pageNavBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = M3.PrimaryContainer,
+			TextColor3 = M3.OnPrimaryContainer,
+		}):Play()
+	end
+	if distValueLabel and distValueLabel.Parent then
+		TweenService:Create(distValueLabel, TWEEN_SMOOTH, { TextColor3 = M3.Primary }):Play()
+	end
+	if distFill and distFill.Parent then
+		TweenService:Create(distFill, TWEEN_SMOOTH, { BackgroundColor3 = M3.Primary }):Play()
+	end
+	if distKnob and distKnob.Parent then
+		TweenService:Create(distKnob, TWEEN_SMOOTH, { BackgroundColor3 = M3.Primary }):Play()
+	end
+	if fovValueLabel and fovValueLabel.Parent then
+		TweenService:Create(fovValueLabel, TWEEN_SMOOTH, { TextColor3 = M3.Primary }):Play()
+	end
+	if fovFill and fovFill.Parent then
+		TweenService:Create(fovFill, TWEEN_SMOOTH, { BackgroundColor3 = M3.Primary }):Play()
+	end
+	if fovKnob and fovKnob.Parent then
+		TweenService:Create(fovKnob, TWEEN_SMOOTH, { BackgroundColor3 = M3.Primary }):Play()
+	end
+	if menuBindBtn and menuBindBtn.Parent and listeningTarget ~= "menu" then
+		TweenService:Create(menuBindBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = M3.PrimaryContainer,
+			TextColor3 = M3.OnPrimaryContainer,
+		}):Play()
+	end
+	if triggerBindBtn and triggerBindBtn.Parent and triggerBindEnabled and listeningTarget ~= "trigger" then
+		TweenService:Create(triggerBindBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = M3.PrimaryContainer,
+			TextColor3 = M3.OnPrimaryContainer,
+		}):Play()
+	end
+	if palletBindBtn and palletBindBtn.Parent and palletBindEnabled and listeningTarget ~= "pallet" then
+		TweenService:Create(palletBindBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = M3.PrimaryContainer,
+			TextColor3 = M3.OnPrimaryContainer,
+		}):Play()
+	end
+	if triggerSwitchUI and triggerSwitchUI.RefreshTheme then
+		triggerSwitchUI.RefreshTheme()
+	end
+	if palletSwitchUI and palletSwitchUI.RefreshTheme then
+		palletSwitchUI.RefreshTheme()
+	end
+	if statsSwitchUI and statsSwitchUI.RefreshTheme then
+		statsSwitchUI.RefreshTheme()
+	end
+	refreshLangButtons()
+	syncRgbControls()
+end
+
+local function setAccentRGB(r, g, b, shouldSave)
+	applyAccentPalette(r, g, b)
+	refreshAccentVisuals()
+	if shouldSave then
+		saveConfig()
+	end
+end
+
 local function applyLocalization()
 	if titleLabel and titleLabel.Parent then
 		titleLabel.Text = tr("title")
@@ -493,6 +674,9 @@ local function applyLocalization()
 	if langLbl and langLbl.Parent then
 		langLbl.Text = tr("language")
 	end
+	if accentLbl and accentLbl.Parent then
+		accentLbl.Text = tr("accentColor")
+	end
 	if unloadBtn and unloadBtn.Parent then
 		unloadBtn.Text = tr("unloadBtn")
 	end
@@ -504,16 +688,63 @@ local function applyLocalization()
 	refreshStatusUI()
 end
 
-local function setActivePage(pageName)
-	activePage = (pageName == "settings") and "settings" or "main"
+local function setActivePage(pageName, instant)
+	local targetPage = (pageName == "settings") and "settings" or "main"
+	if activePage == targetPage and not instant then return end
+
+	activePage = targetPage
 	listeningTarget = nil
-	if mainPageFrame and mainPageFrame.Parent then
-		mainPageFrame.Visible = (activePage == "main")
+
+	if pageNavBtn and pageNavBtn.Parent then
+		pageNavBtn.Text = (activePage == "settings") and tr("mainBtn") or tr("settingsBtn")
 	end
-	if settingsPageFrame and settingsPageFrame.Parent then
-		settingsPageFrame.Visible = (activePage == "settings")
+
+	if mainPageFrame and settingsPageFrame then
+		if instant then
+			mainPageFrame.Visible = (activePage == "main")
+			settingsPageFrame.Visible = (activePage == "settings")
+			mainPageFrame.Position = (activePage == "main") and UDim2.new(0, 0, 0, 66) or UDim2.new(-1, 0, 0, 66)
+			settingsPageFrame.Position = (activePage == "settings") and UDim2.new(0, 0, 0, 66) or UDim2.new(1, 0, 0, 66)
+		elseif activePage == "settings" then
+			settingsPageFrame.Visible = true
+			settingsPageFrame.Position = UDim2.new(0.16, 0, 0, 66)
+			if settingsCanvasGroup then settingsCanvasGroup.GroupTransparency = 1 end
+
+			TweenService:Create(mainPageFrame, TWEEN_PAGE, { Position = UDim2.new(-0.16, 0, 0, 66) }):Play()
+			if mainCanvasGroup then
+				TweenService:Create(mainCanvasGroup, TWEEN_PAGE, { GroupTransparency = 1 }):Play()
+			end
+			TweenService:Create(settingsPageFrame, TWEEN_PAGE, { Position = UDim2.new(0, 0, 0, 66) }):Play()
+			if settingsCanvasGroup then
+				TweenService:Create(settingsCanvasGroup, TWEEN_PAGE, { GroupTransparency = 0 }):Play()
+			end
+			task.delay(0.24, function()
+				if activePage == "settings" and mainPageFrame and mainPageFrame.Parent then
+					mainPageFrame.Visible = false
+				end
+			end)
+		else
+			mainPageFrame.Visible = true
+			mainPageFrame.Position = UDim2.new(-0.16, 0, 0, 66)
+			if mainCanvasGroup then mainCanvasGroup.GroupTransparency = 1 end
+
+			TweenService:Create(settingsPageFrame, TWEEN_PAGE, { Position = UDim2.new(0.16, 0, 0, 66) }):Play()
+			if settingsCanvasGroup then
+				TweenService:Create(settingsCanvasGroup, TWEEN_PAGE, { GroupTransparency = 1 }):Play()
+			end
+			TweenService:Create(mainPageFrame, TWEEN_PAGE, { Position = UDim2.new(0, 0, 0, 66) }):Play()
+			if mainCanvasGroup then
+				TweenService:Create(mainCanvasGroup, TWEEN_PAGE, { GroupTransparency = 0 }):Play()
+			end
+			task.delay(0.24, function()
+				if activePage == "main" and settingsPageFrame and settingsPageFrame.Parent then
+					settingsPageFrame.Visible = false
+				end
+			end)
+		end
 	end
-	applyLocalization()
+
+	refreshBindButtons()
 end
 
 local function setLanguage(langCode, shouldSave)
@@ -1045,12 +1276,17 @@ end
 
 menuFrame = Instance.new("Frame")
 menuFrame.Name = "ControlMenu"
-menuFrame.Size = UDim2.new(0, 356, 0, 368)
-menuFrame.Position = UDim2.new(0.5, -178, 0.5, -184)
+menuFrame.Size = UDim2.new(0, 364, 0, 446)
+menuFrame.Position = UDim2.new(0.5, -182, 0.5, -223)
 menuFrame.BackgroundColor3 = M3.SurfaceContainerLow
 menuFrame.BorderSizePixel = 0
+menuFrame.ClipsDescendants = true
 menuFrame.Visible = false
 menuFrame.Parent = screenGui
+
+menuScale = Instance.new("UIScale")
+menuScale.Scale = 0.88
+menuScale.Parent = menuFrame
 
 Instance.new("UICorner", menuFrame).CornerRadius = UDim.new(0, 28)
 local menuStroke = Instance.new("UIStroke", menuFrame)
@@ -1087,6 +1323,7 @@ pageNavBtn.TextColor3 = M3.OnPrimaryContainer
 pageNavBtn.Text = "Settings"
 pageNavBtn.Parent = header
 Instance.new("UICorner", pageNavBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(pageNavBtn, 1)
 
 local closeBtn = Instance.new("TextButton")
 closeBtn.Size = UDim2.new(0, 32, 0, 32)
@@ -1098,6 +1335,7 @@ closeBtn.TextColor3 = M3.OnSurface
 closeBtn.Text = "×"
 closeBtn.Parent = header
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(closeBtn, 1)
 
 do
 	local dragging = false
@@ -1132,20 +1370,45 @@ do
 end
 
 local function setMenuVisible(state)
+	windowAnimToken += 1
+	local token = windowAnimToken
 	menuOpen = state
 	listeningTarget = nil
-	if not menuOpen then
-		setActivePage("main")
-	end
-	menuFrame.Visible = menuOpen
 	refreshBindButtons()
+
+	if menuOpen then
+		setActivePage("main", true)
+		menuFrame.Visible = true
+		menuScale.Scale = 0.86
+		local basePos = menuFrame.Position
+		menuFrame.Position = UDim2.new(basePos.X.Scale, basePos.X.Offset, basePos.Y.Scale, basePos.Y.Offset + 12)
+		TweenService:Create(menuScale, TWEEN_WINDOW_OPEN, { Scale = 1 }):Play()
+		TweenService:Create(menuFrame, TWEEN_WINDOW_OPEN, {
+			Position = UDim2.new(basePos.X.Scale, basePos.X.Offset, basePos.Y.Scale, basePos.Y.Offset),
+		}):Play()
+	else
+		local basePos = menuFrame.Position
+		TweenService:Create(menuScale, TWEEN_WINDOW_CLOSE, { Scale = 0.9 }):Play()
+		local closeTween = TweenService:Create(menuFrame, TWEEN_WINDOW_CLOSE, {
+			Position = UDim2.new(basePos.X.Scale, basePos.X.Offset, basePos.Y.Scale, basePos.Y.Offset + 10),
+		})
+		closeTween:Play()
+		closeTween.Completed:Connect(function()
+			if token == windowAnimToken and not menuOpen and menuFrame and menuFrame.Parent then
+				menuFrame.Visible = false
+				menuFrame.Position = basePos
+				menuScale.Scale = 1
+				setActivePage("main", true)
+			end
+		end)
+	end
 end
 
 pageNavBtn.MouseButton1Click:Connect(function()
 	if activePage == "main" then
-		setActivePage("settings")
+		setActivePage("settings", false)
 	else
-		setActivePage("main")
+		setActivePage("main", false)
 	end
 end)
 
@@ -1154,6 +1417,7 @@ closeBtn.MouseButton1Click:Connect(function()
 end)
 
 local function createM3Switch(parent, initialState, onToggle)
+	local currentState = initialState
 	local swBtn = Instance.new("TextButton")
 	swBtn.Size = UDim2.new(0, 48, 0, 26)
 	swBtn.Position = UDim2.new(1, -48, 0.5, -13)
@@ -1162,6 +1426,7 @@ local function createM3Switch(parent, initialState, onToggle)
 	swBtn.AutoButtonColor = false
 	swBtn.Parent = parent
 	Instance.new("UICorner", swBtn).CornerRadius = UDim.new(1, 0)
+	attachButtonJuice(swBtn, 1)
 
 	local swStroke = Instance.new("UIStroke", swBtn)
 	swStroke.Color = initialState and M3.Primary or M3.Outline
@@ -1176,7 +1441,8 @@ local function createM3Switch(parent, initialState, onToggle)
 	knob.Parent = swBtn
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
-	local function setVisual(active)
+	local function applyVisual(active)
+		currentState = active
 		TweenService:Create(swBtn, SPRING_FAST, {
 			BackgroundColor3 = active and M3.Primary or M3.SurfaceContainerHighest,
 		}):Play()
@@ -1196,7 +1462,10 @@ local function createM3Switch(parent, initialState, onToggle)
 	end)
 
 	return {
-		SetState = setVisual
+		SetState = applyVisual,
+		RefreshTheme = function()
+			applyVisual(currentState)
+		end,
 	}
 end
 
@@ -1208,12 +1477,19 @@ mainPageFrame.BackgroundTransparency = 1
 mainPageFrame.Visible = true
 mainPageFrame.Parent = menuFrame
 
+mainCanvasGroup = Instance.new("CanvasGroup")
+mainCanvasGroup.Size = UDim2.new(1, 0, 1, 0)
+mainCanvasGroup.BackgroundTransparency = 1
+mainCanvasGroup.BorderSizePixel = 0
+mainCanvasGroup.GroupTransparency = 0
+mainCanvasGroup.Parent = mainPageFrame
+
 local bindsCard = Instance.new("Frame")
 bindsCard.Size = UDim2.new(1, -24, 0, 134)
 bindsCard.Position = UDim2.new(0, 12, 0, 4)
 bindsCard.BackgroundColor3 = M3.SurfaceContainer
 bindsCard.BorderSizePixel = 0
-bindsCard.Parent = mainPageFrame
+bindsCard.Parent = mainCanvasGroup
 Instance.new("UICorner", bindsCard).CornerRadius = UDim.new(0, 20)
 
 local row1 = Instance.new("Frame")
@@ -1242,6 +1518,7 @@ triggerBindBtn.TextColor3 = M3.OnPrimaryContainer
 triggerBindBtn.Text = "Q"
 triggerBindBtn.Parent = row1
 Instance.new("UICorner", triggerBindBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(triggerBindBtn, 1)
 
 triggerBindBtn.MouseButton1Click:Connect(function()
 	if not triggerBindEnabled then return end
@@ -1279,6 +1556,7 @@ palletBindBtn.TextColor3 = M3.OnPrimaryContainer
 palletBindBtn.Text = "Tab"
 palletBindBtn.Parent = row2
 Instance.new("UICorner", palletBindBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(palletBindBtn, 1)
 
 palletBindBtn.MouseButton1Click:Connect(function()
 	if not palletBindEnabled then return end
@@ -1315,7 +1593,7 @@ slidersCard.Size = UDim2.new(1, -24, 0, 142)
 slidersCard.Position = UDim2.new(0, 12, 0, 148)
 slidersCard.BackgroundColor3 = M3.SurfaceContainer
 slidersCard.BorderSizePixel = 0
-slidersCard.Parent = mainPageFrame
+slidersCard.Parent = mainCanvasGroup
 Instance.new("UICorner", slidersCard).CornerRadius = UDim.new(0, 20)
 
 local function createM3Slider(parent, yPos, minVal, maxVal, initialVal, onValueChanged)
@@ -1472,6 +1750,7 @@ fovToggleBtn.TextColor3 = M3.OnTertiaryContainer
 fovToggleBtn.Text = "Locked"
 fovToggleBtn.Parent = fovTop
 Instance.new("UICorner", fovToggleBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(fovToggleBtn, 1)
 
 fovToggleBtn.MouseButton1Click:Connect(function()
 	fovEnabled = not fovEnabled
@@ -1554,22 +1833,29 @@ end
 settingsPageFrame = Instance.new("Frame")
 settingsPageFrame.Name = "SettingsPage"
 settingsPageFrame.Size = UDim2.new(1, 0, 1, -66)
-settingsPageFrame.Position = UDim2.new(0, 0, 0, 66)
+settingsPageFrame.Position = UDim2.new(1, 0, 0, 66)
 settingsPageFrame.BackgroundTransparency = 1
 settingsPageFrame.Visible = false
 settingsPageFrame.Parent = menuFrame
 
+settingsCanvasGroup = Instance.new("CanvasGroup")
+settingsCanvasGroup.Size = UDim2.new(1, 0, 1, 0)
+settingsCanvasGroup.BackgroundTransparency = 1
+settingsCanvasGroup.BorderSizePixel = 0
+settingsCanvasGroup.GroupTransparency = 0
+settingsCanvasGroup.Parent = settingsPageFrame
+
 local settingsCard = Instance.new("Frame")
-settingsCard.Size = UDim2.new(1, -24, 0, 134)
+settingsCard.Size = UDim2.new(1, -24, 0, 96)
 settingsCard.Position = UDim2.new(0, 12, 0, 4)
 settingsCard.BackgroundColor3 = M3.SurfaceContainer
 settingsCard.BorderSizePixel = 0
-settingsCard.Parent = settingsPageFrame
+settingsCard.Parent = settingsCanvasGroup
 Instance.new("UICorner", settingsCard).CornerRadius = UDim.new(0, 20)
 
 local menuKeyRow = Instance.new("Frame")
-menuKeyRow.Size = UDim2.new(1, -24, 0, 34)
-menuKeyRow.Position = UDim2.new(0, 12, 0, 14)
+menuKeyRow.Size = UDim2.new(1, -24, 0, 32)
+menuKeyRow.Position = UDim2.new(0, 12, 0, 10)
 menuKeyRow.BackgroundTransparency = 1
 menuKeyRow.Parent = settingsCard
 
@@ -1593,6 +1879,7 @@ menuBindBtn.TextColor3 = M3.OnPrimaryContainer
 menuBindBtn.Text = "RShift"
 menuBindBtn.Parent = menuKeyRow
 Instance.new("UICorner", menuBindBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(menuBindBtn, 1)
 
 menuBindBtn.MouseButton1Click:Connect(function()
 	listeningTarget = (listeningTarget == "menu") and nil or "menu"
@@ -1600,8 +1887,8 @@ menuBindBtn.MouseButton1Click:Connect(function()
 end)
 
 local langRow = Instance.new("Frame")
-langRow.Size = UDim2.new(1, -24, 0, 34)
-langRow.Position = UDim2.new(0, 12, 0, 74)
+langRow.Size = UDim2.new(1, -24, 0, 32)
+langRow.Position = UDim2.new(0, 12, 0, 52)
 langRow.BackgroundTransparency = 1
 langRow.Parent = settingsCard
 
@@ -1625,6 +1912,7 @@ langEnBtn.TextColor3 = M3.OnPrimaryContainer
 langEnBtn.Text = "EN"
 langEnBtn.Parent = langRow
 Instance.new("UICorner", langEnBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(langEnBtn, 1)
 
 langRuBtn = Instance.new("TextButton")
 langRuBtn.Size = UDim2.new(0, 62, 1, 0)
@@ -1636,6 +1924,7 @@ langRuBtn.TextColor3 = M3.OnSurfaceVariant
 langRuBtn.Text = "RU"
 langRuBtn.Parent = langRow
 Instance.new("UICorner", langRuBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(langRuBtn, 1)
 
 langEnBtn.MouseButton1Click:Connect(function()
 	setLanguage("en", true)
@@ -1645,17 +1934,192 @@ langRuBtn.MouseButton1Click:Connect(function()
 	setLanguage("ru", true)
 end)
 
+-- Карточка акцентных цветов (Пресеты + RGB слайдеры)
+local accentCard = Instance.new("Frame")
+accentCard.Size = UDim2.new(1, -24, 0, 146)
+accentCard.Position = UDim2.new(0, 12, 0, 108)
+accentCard.BackgroundColor3 = M3.SurfaceContainer
+accentCard.BorderSizePixel = 0
+accentCard.Parent = settingsCanvasGroup
+Instance.new("UICorner", accentCard).CornerRadius = UDim.new(0, 20)
+
+local accentTop = Instance.new("Frame")
+accentTop.Size = UDim2.new(1, -24, 0, 22)
+accentTop.Position = UDim2.new(0, 12, 0, 8)
+accentTop.BackgroundTransparency = 1
+accentTop.Parent = accentCard
+
+accentLbl = Instance.new("TextLabel")
+accentLbl.Size = UDim2.new(0.76, 0, 1, 0)
+accentLbl.BackgroundTransparency = 1
+accentLbl.Font = Enum.Font.GothamMedium
+accentLbl.TextSize = 12
+accentLbl.TextXAlignment = Enum.TextXAlignment.Left
+accentLbl.TextColor3 = M3.OnSurface
+accentLbl.Text = "Accent Color (RGB)"
+accentLbl.Parent = accentTop
+
+accentPreview = Instance.new("Frame")
+accentPreview.Size = UDim2.new(0, 34, 0, 18)
+accentPreview.Position = UDim2.new(1, -34, 0.5, -9)
+accentPreview.BackgroundColor3 = M3.Primary
+accentPreview.BorderSizePixel = 0
+accentPreview.Parent = accentTop
+Instance.new("UICorner", accentPreview).CornerRadius = UDim.new(1, 0)
+local previewStroke = Instance.new("UIStroke", accentPreview)
+previewStroke.Color = M3.OutlineVariant
+previewStroke.Thickness = 1
+
+local presetsBar = Instance.new("Frame")
+presetsBar.Size = UDim2.new(1, -24, 0, 22)
+presetsBar.Position = UDim2.new(0, 12, 0, 33)
+presetsBar.BackgroundTransparency = 1
+presetsBar.Parent = accentCard
+
+local presetLayout = Instance.new("UIListLayout")
+presetLayout.FillDirection = Enum.FillDirection.Horizontal
+presetLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+presetLayout.Padding = UDim.new(0, 5)
+presetLayout.Parent = presetsBar
+
+for _, preset in ipairs(COLOR_PRESETS) do
+	local pBtn = Instance.new("TextButton")
+	pBtn.Size = UDim2.new(0, 58, 1, 0)
+	pBtn.BackgroundColor3 = M3.SurfaceContainerHighest
+	pBtn.Font = Enum.Font.GothamBold
+	pBtn.TextSize = 10
+	pBtn.TextColor3 = M3.OnSurfaceVariant
+	pBtn.Text = preset.name
+	pBtn.Parent = presetsBar
+	Instance.new("UICorner", pBtn).CornerRadius = UDim.new(1, 0)
+	attachButtonJuice(pBtn, 1)
+
+	pBtn.MouseButton1Click:Connect(function()
+		setAccentRGB(preset.r, preset.g, preset.b, true)
+	end)
+
+	table.insert(presetButtons, { btn = pBtn, r = preset.r, g = preset.g, b = preset.b })
+end
+
+local function createRgbRow(yPos, channelName, initialChannelVal, onChannelChanged)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -24, 0, 24)
+	row.Position = UDim2.new(0, 12, 0, yPos)
+	row.BackgroundTransparency = 1
+	row.Parent = accentCard
+
+	local chLbl = Instance.new("TextLabel")
+	chLbl.Size = UDim2.new(0, 18, 1, 0)
+	chLbl.BackgroundTransparency = 1
+	chLbl.Font = Enum.Font.GothamBold
+	chLbl.TextSize = 11
+	chLbl.TextXAlignment = Enum.TextXAlignment.Left
+	chLbl.TextColor3 = M3.OnSurfaceVariant
+	chLbl.Text = channelName
+	chLbl.Parent = row
+
+	local valLbl = Instance.new("TextLabel")
+	valLbl.Size = UDim2.new(0, 32, 1, 0)
+	valLbl.Position = UDim2.new(1, -32, 0, 0)
+	valLbl.BackgroundTransparency = 1
+	valLbl.Font = Enum.Font.GothamBold
+	valLbl.TextSize = 11
+	valLbl.TextXAlignment = Enum.TextXAlignment.Right
+	valLbl.TextColor3 = M3.OnSurface
+	valLbl.Text = tostring(initialChannelVal)
+	valLbl.Parent = row
+
+	local hitbox = Instance.new("TextButton")
+	hitbox.Size = UDim2.new(1, -56, 1, 0)
+	hitbox.Position = UDim2.new(0, 20, 0, 0)
+	hitbox.BackgroundTransparency = 1
+	hitbox.Text = ""
+	hitbox.AutoButtonColor = false
+	hitbox.Parent = row
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, 0, 0, 6)
+	track.Position = UDim2.new(0, 0, 0.5, -3)
+	track.BackgroundColor3 = M3.SurfaceContainerHighest
+	track.BorderSizePixel = 0
+	track.Parent = hitbox
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local ratio = initialChannelVal / 255
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(ratio, 0, 1, 0)
+	fill.BackgroundColor3 = M3.Primary
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 14, 0, 14)
+	knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.BackgroundColor3 = M3.OnSurface
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local sliding = false
+	local function applyFromX(posX)
+		local absX = track.AbsolutePosition.X
+		local absW = track.AbsoluteSize.X
+		if absW <= 0 then return end
+		local r = math.clamp((posX - absX) / absW, 0, 1)
+		local v = math.clamp(math.floor(r * 255 + 0.5), 0, 255)
+		onChannelChanged(v, false)
+	end
+
+	hitbox.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			sliding = true
+			TweenService:Create(knob, SPRING_FAST, { Size = UDim2.new(0, 18, 0, 18) }):Play()
+			applyFromX(input.Position.X)
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+			applyFromX(input.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and sliding then
+			sliding = false
+			TweenService:Create(knob, SPRING_FAST, { Size = UDim2.new(0, 14, 0, 14) }):Play()
+			saveConfig()
+		end
+	end))
+
+	return valLbl, fill, knob
+end
+
+rValLbl, rFill, rKnob = createRgbRow(60, "R", accentR, function(v, shouldSave)
+	setAccentRGB(v, accentG, accentB, shouldSave)
+end)
+
+gValLbl, gFill, gKnob = createRgbRow(86, "G", accentG, function(v, shouldSave)
+	setAccentRGB(accentR, v, accentB, shouldSave)
+end)
+
+bValLbl, bFill, bKnob = createRgbRow(112, "B", accentB, function(v, shouldSave)
+	setAccentRGB(accentR, accentG, v, shouldSave)
+end)
+
 local unloadCard = Instance.new("Frame")
-unloadCard.Size = UDim2.new(1, -24, 0, 66)
-unloadCard.Position = UDim2.new(0, 12, 0, 148)
+unloadCard.Size = UDim2.new(1, -24, 0, 56)
+unloadCard.Position = UDim2.new(0, 12, 0, 262)
 unloadCard.BackgroundColor3 = M3.SurfaceContainer
 unloadCard.BorderSizePixel = 0
-unloadCard.Parent = settingsPageFrame
+unloadCard.Parent = settingsCanvasGroup
 Instance.new("UICorner", unloadCard).CornerRadius = UDim.new(0, 20)
 
 unloadBtn = Instance.new("TextButton")
-unloadBtn.Size = UDim2.new(1, -24, 0, 40)
-unloadBtn.Position = UDim2.new(0, 12, 0.5, -20)
+unloadBtn.Size = UDim2.new(1, -24, 0, 38)
+unloadBtn.Position = UDim2.new(0, 12, 0.5, -19)
 unloadBtn.BackgroundColor3 = M3.ErrorContainer
 unloadBtn.Font = Enum.Font.GothamBold
 unloadBtn.TextSize = 13
@@ -1663,12 +2127,14 @@ unloadBtn.TextColor3 = M3.OnErrorContainer
 unloadBtn.Text = "Unload Script"
 unloadBtn.Parent = unloadCard
 Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(1, 0)
+attachButtonJuice(unloadBtn, 1)
 
 applyMaxDistance(MAX_DISTANCE, false)
 applyFOV(currentFOV, false)
 setTriggerBindEnabled(triggerBindEnabled, false)
 setPalletBindEnabled(palletBindEnabled, false)
 setStatsOverlayEnabled(statsOverlayEnabled, false)
+refreshAccentVisuals()
 applyLocalization()
 
 for _, obj in ipairs(Workspace:GetChildren()) do
@@ -1768,6 +2234,7 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ga
 end))
 
 _G.CleanupAutoGrab = function()
+	windowAnimToken += 1
 	statsActive = false
 	enabled = false
 	isHolding = false
