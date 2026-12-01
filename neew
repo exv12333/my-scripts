@@ -56,8 +56,7 @@ local MAX_FOV = 120
 local menuKeyCode = Enum.KeyCode.RightShift
 local triggerKeyCode = Enum.KeyCode.Q
 local palletKeyCode = Enum.KeyCode.Tab
-local clearPalletsKeyCode = nil -- необязательный бинд: работает и по кнопке
-local currentLang = "en" -- "en" | "ru"
+local currentLang = "en" -- "en" | "ru" (по умолчанию английский для новых пользователей)
 
 local KEYWORDS = { "blobman", "little", "decoy", "mascot" }
 local IGNORED_NAMES = { "pallet", "baseplate", "floor" }
@@ -78,9 +77,6 @@ local LOCALE = {
 		statsPending = "FPS --   •   Ping -- ms",
 		grabKey = "Grab Key",
 		palletKey = "Pallet Key",
-		clearPallets = "Clear Pallets",
-		clearBtn = "Delete All",
-		bindTag = "Bind",
 		showStats = "Show FPS & Ping",
 		grabDist = "Grab Distance",
 		fovLabel = "Field of View",
@@ -105,9 +101,6 @@ local LOCALE = {
 		statsPending = "ФПС --   •   Пинг -- мс",
 		grabKey = "Клавиша захвата",
 		palletKey = "Спавн паллета",
-		clearPallets = "Удалить паллеты",
-		clearBtn = "Удалить все",
-		bindTag = "Бинд",
 		showStats = "Отображать FPS и Ping",
 		grabDist = "Дистанция захвата",
 		fovLabel = "Поле зрения (FOV)",
@@ -171,10 +164,7 @@ local currentFOV = DEFAULT_FOV
 local initialCameraFOV = nil
 local menuOpen = false
 local activePage = "main" -- "main" | "settings"
-local listeningTarget = nil -- "trigger" | "pallet" | "clearPallets" | "menu" | nil
-
-local spawnedPallets = {} -- [Instance] = true
-local recentPalletSpawns = {} -- список таймстампов недавнего спавна для авто-подхвата
+local listeningTarget = nil -- "trigger" | "pallet" | "menu" | nil
 
 local myChar = LocalPlayer.Character
 local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
@@ -221,7 +211,6 @@ local function saveConfig()
 		local payload = HttpService:JSONEncode({
 			triggerKey = keyCodeToConfigName(triggerKeyCode),
 			palletKey = keyCodeToConfigName(palletKeyCode),
-			clearPalletsKey = keyCodeToConfigName(clearPalletsKeyCode),
 			menuKey = keyCodeToConfigName(menuKeyCode),
 			triggerBindEnabled = triggerBindEnabled,
 			palletBindEnabled = palletBindEnabled,
@@ -248,9 +237,6 @@ local function loadConfig()
 		end
 		if data.palletKey ~= nil then
 			palletKeyCode = configNameToKeyCode(data.palletKey)
-		end
-		if data.clearPalletsKey ~= nil then
-			clearPalletsKeyCode = configNameToKeyCode(data.clearPalletsKey)
 		end
 		if data.menuKey ~= nil then
 			local parsedMenu = configNameToKeyCode(data.menuKey)
@@ -353,9 +339,6 @@ local titleLabel = nil
 
 local row1Lbl = nil
 local row2Lbl = nil
-local clearPalletLbl = nil
-local clearPalletBtn = nil
-local clearPalletBindBtn = nil
 local rowStatsLbl = nil
 local distLbl = nil
 local fovTitle = nil
@@ -445,16 +428,6 @@ local function refreshBindButtons()
 			palletBindBtn.TextColor3 = palletBindEnabled and M3.OnPrimaryContainer or M3.OnSurfaceVariant
 		end
 	end
-	if clearPalletBindBtn and clearPalletBindBtn.Parent then
-		if listeningTarget == "clearPallets" then
-			clearPalletBindBtn.Text = tr("pressKey")
-			clearPalletBindBtn.TextColor3 = M3.Hold
-		else
-			local lbl = keyToLabel(clearPalletsKeyCode)
-			clearPalletBindBtn.Text = string.format("%s: %s", tr("bindTag"), lbl)
-			clearPalletBindBtn.TextColor3 = clearPalletsKeyCode and M3.OnPrimaryContainer or M3.OnSurfaceVariant
-		end
-	end
 	if menuBindBtn and menuBindBtn.Parent then
 		if listeningTarget == "menu" then
 			menuBindBtn.Text = tr("pressKey")
@@ -513,12 +486,6 @@ local function applyLocalization()
 	end
 	if row2Lbl and row2Lbl.Parent then
 		row2Lbl.Text = tr("palletKey")
-	end
-	if clearPalletLbl and clearPalletLbl.Parent then
-		clearPalletLbl.Text = tr("clearPallets")
-	end
-	if clearPalletBtn and clearPalletBtn.Parent then
-		clearPalletBtn.Text = tr("clearBtn")
 	end
 	if rowStatsLbl and rowStatsLbl.Parent then
 		rowStatsLbl.Text = tr("showStats")
@@ -951,43 +918,7 @@ table.insert(connections, LocalPlayer.CharacterRemoving:Connect(function()
 	refreshStatusUI()
 end))
 
--- // Спавн и удаление своих паллетов \\ --
-local function isPalletObject(inst)
-	if not inst or not inst.Parent then return false end
-	local nameLower = string.lower(inst.Name)
-	if string.find(nameLower, "pallet", 1, true) then
-		return true
-	end
-	local model = inst:FindFirstAncestorOfClass("Model")
-	if model and string.find(string.lower(model.Name), "pallet", 1, true) then
-		return true
-	end
-	return false
-end
-
-local function registerPalletInstance(inst)
-	if not inst or not inst.Parent then return end
-	local targetObj = inst
-	local model = inst:FindFirstAncestorOfClass("Model")
-	if model and model ~= Workspace and string.find(string.lower(model.Name), "pallet", 1, true) then
-		targetObj = model
-	end
-	spawnedPallets[targetObj] = true
-end
-
-table.insert(connections, Workspace.DescendantAdded:Connect(function(desc)
-	if #recentPalletSpawns == 0 then return end
-	local now = os.clock()
-	for i = #recentPalletSpawns, 1, -1 do
-		if (now - recentPalletSpawns[i]) > 2.5 then
-			table.remove(recentPalletSpawns, i)
-		end
-	end
-	if #recentPalletSpawns > 0 and isPalletObject(desc) then
-		registerPalletInstance(desc)
-	end
-end))
-
+-- // Спавн паллета \\ --
 local function spawnPalletFront()
 	if not palletBindEnabled then return end
 	local now = os.clock()
@@ -998,8 +929,6 @@ local function spawnPalletFront()
 	if not remote or not cam then return end
 
 	lastPalletTime = now
-	table.insert(recentPalletSpawns, now)
-
 	local camCF = cam.CFrame
 	local pos = camCF.Position + (camCF.LookVector * PALLET_DISTANCE) + PALLET_OFFSET
 	local _, yaw, _ = camCF:ToOrientation()
@@ -1007,27 +936,8 @@ local function spawnPalletFront()
 	local rotVec = Vector3.new(0, math.deg(yaw), 0)
 
 	task.spawn(function()
-		local ok, result = pcall(remote.InvokeServer, remote, "PalletLightBrown", targetCF, rotVec)
-		if ok and typeof(result) == "Instance" then
-			registerPalletInstance(result)
-		end
+		pcall(remote.InvokeServer, remote, "PalletLightBrown", targetCF, rotVec)
 	end)
-end
-
-local function clearSpawnedPallets()
-	local toRemove = {}
-	for obj in pairs(spawnedPallets) do
-		table.insert(toRemove, obj)
-		spawnedPallets[obj] = nil
-	end
-
-	for _, obj in ipairs(toRemove) do
-		if obj and obj.Parent then
-			pcall(function()
-				obj:Destroy()
-			end)
-		end
-	end
 end
 
 -- // Построение UI в стиле Material 3 Expressive \\ --
@@ -1152,8 +1062,8 @@ end
 -- 2. Главное окно Dyna$t? legit (переключение страниц Main / Settings)
 menuFrame = Instance.new("Frame")
 menuFrame.Name = "ControlMenu"
-menuFrame.Size = UDim2.new(0, 356, 0, 408)
-menuFrame.Position = UDim2.new(0.5, -178, 0.5, -204)
+menuFrame.Size = UDim2.new(0, 356, 0, 368)
+menuFrame.Position = UDim2.new(0.5, -178, 0.5, -184)
 menuFrame.BackgroundColor3 = M3.SurfaceContainerLow
 menuFrame.BorderSizePixel = 0
 menuFrame.Visible = false
@@ -1320,7 +1230,7 @@ mainPageFrame.Visible = true
 mainPageFrame.Parent = menuFrame
 
 local bindsCard = Instance.new("Frame")
-bindsCard.Size = UDim2.new(1, -24, 0, 174)
+bindsCard.Size = UDim2.new(1, -24, 0, 134)
 bindsCard.Position = UDim2.new(0, 12, 0, 4)
 bindsCard.BackgroundColor3 = M3.SurfaceContainer
 bindsCard.BorderSizePixel = 0
@@ -1403,58 +1313,10 @@ palletSwitchUI = createM3Switch(row2, palletBindEnabled, function()
 	setPalletBindEnabled(not palletBindEnabled, true)
 end)
 
--- Строка 3: Удаление своих паллетов (кнопка + опциональный бинд)
-local rowClearPallet = Instance.new("Frame")
-rowClearPallet.Size = UDim2.new(1, -24, 0, 30)
-rowClearPallet.Position = UDim2.new(0, 12, 0, 90)
-rowClearPallet.BackgroundTransparency = 1
-rowClearPallet.Parent = bindsCard
-
-clearPalletLbl = Instance.new("TextLabel")
-clearPalletLbl.Size = UDim2.new(0.36, 0, 1, 0)
-clearPalletLbl.BackgroundTransparency = 1
-clearPalletLbl.Font = Enum.Font.GothamMedium
-clearPalletLbl.TextSize = 13
-clearPalletLbl.TextXAlignment = Enum.TextXAlignment.Left
-clearPalletLbl.TextColor3 = M3.OnSurface
-clearPalletLbl.Text = "Clear Pallets"
-clearPalletLbl.Parent = rowClearPallet
-
-clearPalletBtn = Instance.new("TextButton")
-clearPalletBtn.Size = UDim2.new(0, 96, 1, 0)
-clearPalletBtn.Position = UDim2.new(1, -198, 0, 0)
-clearPalletBtn.BackgroundColor3 = M3.ErrorContainer
-clearPalletBtn.Font = Enum.Font.GothamBold
-clearPalletBtn.TextSize = 11
-clearPalletBtn.TextColor3 = M3.OnErrorContainer
-clearPalletBtn.Text = "Delete All"
-clearPalletBtn.Parent = rowClearPallet
-Instance.new("UICorner", clearPalletBtn).CornerRadius = UDim.new(1, 0)
-
-clearPalletBtn.MouseButton1Click:Connect(function()
-	clearSpawnedPallets()
-end)
-
-clearPalletBindBtn = Instance.new("TextButton")
-clearPalletBindBtn.Size = UDim2.new(0, 94, 1, 0)
-clearPalletBindBtn.Position = UDim2.new(1, -94, 0, 0)
-clearPalletBindBtn.BackgroundColor3 = M3.SurfaceContainerHighest
-clearPalletBindBtn.Font = Enum.Font.GothamBold
-clearPalletBindBtn.TextSize = 11
-clearPalletBindBtn.TextColor3 = M3.OnSurfaceVariant
-clearPalletBindBtn.Text = "Bind: NONE"
-clearPalletBindBtn.Parent = rowClearPallet
-Instance.new("UICorner", clearPalletBindBtn).CornerRadius = UDim.new(1, 0)
-
-clearPalletBindBtn.MouseButton1Click:Connect(function()
-	listeningTarget = (listeningTarget == "clearPallets") and nil or "clearPallets"
-	refreshBindButtons()
-end)
-
--- Строка 4: Отображать FPS и Ping
+-- Строка 3: Отображать FPS и Ping
 local rowStats = Instance.new("Frame")
 rowStats.Size = UDim2.new(1, -24, 0, 30)
-rowStats.Position = UDim2.new(0, 12, 0, 130)
+rowStats.Position = UDim2.new(0, 12, 0, 92)
 rowStats.BackgroundTransparency = 1
 rowStats.Parent = bindsCard
 
@@ -1475,7 +1337,7 @@ end)
 -- Контейнер слайдеров
 local slidersCard = Instance.new("Frame")
 slidersCard.Size = UDim2.new(1, -24, 0, 142)
-slidersCard.Position = UDim2.new(0, 12, 0, 188)
+slidersCard.Position = UDim2.new(0, 12, 0, 148)
 slidersCard.BackgroundColor3 = M3.SurfaceContainer
 slidersCard.BorderSizePixel = 0
 slidersCard.Parent = mainPageFrame
@@ -1883,8 +1745,6 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ga
 					setScanning(false)
 				elseif listeningTarget == "pallet" then
 					palletKeyCode = nil
-				elseif listeningTarget == "clearPallets" then
-					clearPalletsKeyCode = nil
 				elseif listeningTarget == "menu" then
 					menuKeyCode = Enum.KeyCode.RightShift
 				end
@@ -1893,8 +1753,6 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ga
 					triggerKeyCode = kc
 				elseif listeningTarget == "pallet" then
 					palletKeyCode = kc
-				elseif listeningTarget == "clearPallets" then
-					clearPalletsKeyCode = kc
 				elseif listeningTarget == "menu" then
 					menuKeyCode = kc
 				end
@@ -1922,8 +1780,6 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, ga
 			refreshStatusUI()
 		elseif palletBindEnabled and palletKeyCode and input.KeyCode == palletKeyCode then
 			spawnPalletFront()
-		elseif clearPalletsKeyCode and input.KeyCode == clearPalletsKeyCode then
-			clearSpawnedPallets()
 		end
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
 		if not triggerBindEnabled or not enabled or isClicking then return end
@@ -1967,8 +1823,6 @@ _G.CleanupAutoGrab = function()
 		end
 	end
 	table.clear(connections)
-	table.clear(spawnedPallets)
-	table.clear(recentPalletSpawns)
 
 	if screenGui and screenGui.Parent then
 		screenGui:Destroy()
