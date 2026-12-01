@@ -60,9 +60,36 @@ local palletKeyCode = Enum.KeyCode.Tab
 local KEYWORDS = { "blobman", "little", "decoy", "mascot" }
 local IGNORED_NAMES = { "pallet", "baseplate", "floor" }
 
-local COLOR_OFF = Color3.fromRGB(245, 75, 85)
-local COLOR_ON = Color3.fromRGB(70, 235, 120)
-local COLOR_HOLD = Color3.fromRGB(255, 200, 65)
+-- // Палитра Material 3 Expressive (Dark Scheme) \\ --
+local M3 = {
+	Background = Color3.fromRGB(15, 13, 19),
+	SurfaceContainerLow = Color3.fromRGB(23, 20, 29),
+	SurfaceContainer = Color3.fromRGB(30, 26, 38),
+	SurfaceContainerHigh = Color3.fromRGB(39, 34, 49),
+	SurfaceContainerHighest = Color3.fromRGB(49, 44, 62),
+	OnSurface = Color3.fromRGB(232, 226, 240),
+	OnSurfaceVariant = Color3.fromRGB(184, 176, 199),
+	Outline = Color3.fromRGB(122, 114, 138),
+	OutlineVariant = Color3.fromRGB(68, 62, 82),
+
+	Primary = Color3.fromRGB(208, 188, 255),
+	PrimaryContainer = Color3.fromRGB(79, 55, 139),
+	OnPrimaryContainer = Color3.fromRGB(234, 221, 255),
+
+	Tertiary = Color3.fromRGB(126, 224, 205),
+	TertiaryContainer = Color3.fromRGB(16, 82, 71),
+	OnTertiaryContainer = Color3.fromRGB(168, 245, 230),
+
+	Error = Color3.fromRGB(255, 138, 148),
+	ErrorContainer = Color3.fromRGB(116, 33, 45),
+	OnErrorContainer = Color3.fromRGB(255, 218, 222),
+
+	Hold = Color3.fromRGB(255, 212, 102),
+	HoldContainer = Color3.fromRGB(102, 76, 14),
+}
+
+local SPRING_FAST = TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local TWEEN_SMOOTH = TweenInfo.new(0.16, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out)
 
 -- // Состояние \\ --
 local triggerBindEnabled = true
@@ -229,7 +256,8 @@ end)
 
 -- // UI ссылки \\ --
 local statusLabel = nil
-local statusAccent = nil
+local statusPill = nil
+local statusPillText = nil
 local statusSubLabel = nil
 local statsBar = nil
 local statsTextLabel = nil
@@ -253,28 +281,39 @@ local function refreshStatusUI()
 	local tKey = triggerBindEnabled and keyToLabel(triggerKeyCode) or "OFF"
 	local pKey = palletBindEnabled and keyToLabel(palletKeyCode) or "OFF"
 
-	local targetColor = COLOR_OFF
-	local stateText = triggerBindEnabled and "ВЫКЛ" or "ОТКЛ"
+	local badgeColor = M3.Error
+	local badgeBg = M3.ErrorContainer
+	local badgeOn = M3.OnErrorContainer
+	local stateText = triggerBindEnabled and "OFF" or "DISABLED"
 
 	if triggerBindEnabled and enabled and isHolding then
-		targetColor = COLOR_HOLD
-		stateText = "ДЕРЖИТ"
+		badgeColor = M3.Hold
+		badgeBg = M3.HoldContainer
+		badgeOn = M3.Hold
+		stateText = "HOLDING"
 	elseif triggerBindEnabled and enabled then
-		targetColor = COLOR_ON
-		stateText = "ВКЛ"
+		badgeColor = M3.Tertiary
+		badgeBg = M3.TertiaryContainer
+		badgeOn = M3.OnTertiaryContainer
+		stateText = "ACTIVE"
 	end
 
-	statusLabel.Text = string.format("[ %s ] Захват: %s", tKey, stateText)
-	TweenService:Create(statusLabel, TweenInfo.new(0.12), { TextColor3 = targetColor }):Play()
-	if statusAccent then
-		TweenService:Create(statusAccent, TweenInfo.new(0.12), { BackgroundColor3 = targetColor }):Play()
+	statusLabel.Text = string.format("[%s] Auto Grab", tKey)
+	TweenService:Create(statusLabel, TWEEN_SMOOTH, { TextColor3 = M3.OnSurface }):Play()
+
+	if statusPill and statusPill.Parent then
+		TweenService:Create(statusPill, SPRING_FAST, { BackgroundColor3 = badgeBg }):Play()
 	end
-	if statusSubLabel then
-		statusSubLabel.Text = string.format("Паллет: [%s] • Дист: %d • FOV: %d • [RShift]", pKey, MAX_DISTANCE, currentFOV)
+	if statusPillText and statusPillText.Parent then
+		statusPillText.Text = stateText
+		TweenService:Create(statusPillText, TWEEN_SMOOTH, { TextColor3 = badgeOn }):Play()
+	end
+	if statusSubLabel and statusSubLabel.Parent then
+		statusSubLabel.Text = string.format("Pallet [%s]  •  Dist %d  •  FOV %d  •  RShift", pKey, MAX_DISTANCE, currentFOV)
 	end
 end
 
--- // Улучшенная логика проверки цели и сканирования \\ --
+-- // Логика проверки цели и сканирования \\ --
 local function evaluateTarget(part)
 	if not part or not part.Parent or not myRoot or not myChar then
 		return false, nil, nil
@@ -470,7 +509,7 @@ statsThread = task.spawn(function()
 				end
 			end
 
-			statsTextLabel.Text = string.format("FPS: %d  |  Ping: %d ms", fps, ping)
+			statsTextLabel.Text = string.format("FPS %d   •   Ping %d ms", fps, ping)
 		else
 			framesAccumulated = 0
 			lastTick = os.clock()
@@ -508,11 +547,13 @@ local function setTriggerBindEnabled(state, shouldSave)
 	end
 	if triggerBindBtn and triggerBindBtn.Parent then
 		triggerBindBtn.Active = triggerBindEnabled
-		triggerBindBtn.BackgroundTransparency = triggerBindEnabled and 0 or 0.45
-	end
-	if listeningTarget ~= "trigger" and triggerBindBtn and triggerBindBtn.Parent then
-		triggerBindBtn.Text = triggerBindEnabled and ("[ " .. keyToLabel(triggerKeyCode) .. " ]") or "OFF"
-		triggerBindBtn.TextColor3 = triggerBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+		TweenService:Create(triggerBindBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = triggerBindEnabled and M3.PrimaryContainer or M3.SurfaceContainerHighest,
+			TextColor3 = triggerBindEnabled and M3.OnPrimaryContainer or M3.OnSurfaceVariant,
+		}):Play()
+		if listeningTarget ~= "trigger" then
+			triggerBindBtn.Text = triggerBindEnabled and keyToLabel(triggerKeyCode) or "OFF"
+		end
 	end
 	refreshStatusUI()
 	if shouldSave then
@@ -530,11 +571,13 @@ local function setPalletBindEnabled(state, shouldSave)
 	end
 	if palletBindBtn and palletBindBtn.Parent then
 		palletBindBtn.Active = palletBindEnabled
-		palletBindBtn.BackgroundTransparency = palletBindEnabled and 0 or 0.45
-	end
-	if listeningTarget ~= "pallet" and palletBindBtn and palletBindBtn.Parent then
-		palletBindBtn.Text = palletBindEnabled and ("[ " .. keyToLabel(palletKeyCode) .. " ]") or "OFF"
-		palletBindBtn.TextColor3 = palletBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+		TweenService:Create(palletBindBtn, TWEEN_SMOOTH, {
+			BackgroundColor3 = palletBindEnabled and M3.PrimaryContainer or M3.SurfaceContainerHighest,
+			TextColor3 = palletBindEnabled and M3.OnPrimaryContainer or M3.OnSurfaceVariant,
+		}):Play()
+		if listeningTarget ~= "pallet" then
+			palletBindBtn.Text = palletBindEnabled and keyToLabel(palletKeyCode) or "OFF"
+		end
 	end
 	refreshStatusUI()
 	if shouldSave then
@@ -545,20 +588,20 @@ end
 local function refreshBindButtons()
 	if triggerBindBtn and triggerBindBtn.Parent then
 		if listeningTarget == "trigger" then
-			triggerBindBtn.Text = "[ Клавиша... ]"
-			triggerBindBtn.TextColor3 = COLOR_HOLD
+			triggerBindBtn.Text = "Press key..."
+			triggerBindBtn.TextColor3 = M3.Hold
 		else
-			triggerBindBtn.Text = triggerBindEnabled and ("[ " .. keyToLabel(triggerKeyCode) .. " ]") or "OFF"
-			triggerBindBtn.TextColor3 = triggerBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+			triggerBindBtn.Text = triggerBindEnabled and keyToLabel(triggerKeyCode) or "OFF"
+			triggerBindBtn.TextColor3 = triggerBindEnabled and M3.OnPrimaryContainer or M3.OnSurfaceVariant
 		end
 	end
 	if palletBindBtn and palletBindBtn.Parent then
 		if listeningTarget == "pallet" then
-			palletBindBtn.Text = "[ Клавиша... ]"
-			palletBindBtn.TextColor3 = COLOR_HOLD
+			palletBindBtn.Text = "Press key..."
+			palletBindBtn.TextColor3 = M3.Hold
 		else
-			palletBindBtn.Text = palletBindEnabled and ("[ " .. keyToLabel(palletKeyCode) .. " ]") or "OFF"
-			palletBindBtn.TextColor3 = palletBindEnabled and Color3.fromRGB(235, 240, 250) or Color3.fromRGB(135, 142, 160)
+			palletBindBtn.Text = palletBindEnabled and keyToLabel(palletKeyCode) or "OFF"
+			palletBindBtn.TextColor3 = palletBindEnabled and M3.OnPrimaryContainer or M3.OnSurfaceVariant
 		end
 	end
 	refreshStatusUI()
@@ -567,13 +610,17 @@ end
 local function refreshFovToggleBtn()
 	if not fovToggleBtn or not fovToggleBtn.Parent then return end
 	if fovEnabled then
-		fovToggleBtn.Text = "LOCK: ON"
-		fovToggleBtn.TextColor3 = COLOR_ON
-		fovToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 78, 52)
+		fovToggleBtn.Text = "Locked"
+		TweenService:Create(fovToggleBtn, SPRING_FAST, {
+			BackgroundColor3 = M3.TertiaryContainer,
+			TextColor3 = M3.OnTertiaryContainer,
+		}):Play()
 	else
-		fovToggleBtn.Text = "LOCK: OFF"
-		fovToggleBtn.TextColor3 = Color3.fromRGB(185, 190, 205)
-		fovToggleBtn.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+		fovToggleBtn.Text = "Free"
+		TweenService:Create(fovToggleBtn, SPRING_FAST, {
+			BackgroundColor3 = M3.SurfaceContainerHighest,
+			TextColor3 = M3.OnSurfaceVariant,
+		}):Play()
 	end
 end
 
@@ -700,7 +747,7 @@ local function spawnPalletFront()
 	end)
 end
 
--- // Построение UI \\ --
+-- // Построение UI в стиле Material 3 Expressive \\ --
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "HimenoGrabHubGui"
 screenGui.ResetOnSpawn = false
@@ -708,65 +755,73 @@ screenGui.IgnoreGuiInset = true
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = guiParent
 
--- 1. Индикатор статуса захвата + опциональный блок FPS/Ping
+-- 1. Индикатор статуса (Surface Container + Expressive Pill)
 local statusCard = Instance.new("Frame")
 statusCard.Name = "StatusCard"
-statusCard.Size = UDim2.new(0, 276, 0, 48)
-statusCard.Position = UDim2.new(1, -292, 0, 96)
-statusCard.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
-statusCard.BackgroundTransparency = 0.12
+statusCard.Size = UDim2.new(0, 292, 0, 58)
+statusCard.Position = UDim2.new(1, -308, 0, 96)
+statusCard.BackgroundColor3 = M3.SurfaceContainer
 statusCard.BorderSizePixel = 0
 statusCard.Parent = screenGui
 
-Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 20)
 local statusStroke = Instance.new("UIStroke", statusCard)
-statusStroke.Color = Color3.fromRGB(255, 255, 255)
-statusStroke.Transparency = 0.88
+statusStroke.Color = M3.OutlineVariant
+statusStroke.Transparency = 0.35
 statusStroke.Thickness = 1
 
-statusAccent = Instance.new("Frame")
-statusAccent.Size = UDim2.new(0, 4, 1, -12)
-statusAccent.Position = UDim2.new(0, 6, 0, 6)
-statusAccent.BackgroundColor3 = COLOR_OFF
-statusAccent.BorderSizePixel = 0
-statusAccent.Parent = statusCard
-Instance.new("UICorner", statusAccent).CornerRadius = UDim.new(0, 2)
-
 statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 24)
-statusLabel.Position = UDim2.new(0, 16, 0, 4)
+statusLabel.Size = UDim2.new(1, -108, 0, 24)
+statusLabel.Position = UDim2.new(0, 16, 0, 8)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Font = Enum.Font.GothamBold
 statusLabel.TextSize = 15
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.TextColor3 = COLOR_OFF
-statusLabel.Text = "[ Q ] Захват: ВЫКЛ"
+statusLabel.TextColor3 = M3.OnSurface
+statusLabel.Text = "[Q] Auto Grab"
 statusLabel.Parent = statusCard
 
+statusPill = Instance.new("Frame")
+statusPill.Size = UDim2.new(0, 82, 0, 26)
+statusPill.Position = UDim2.new(1, -96, 0, 8)
+statusPill.BackgroundColor3 = M3.ErrorContainer
+statusPill.BorderSizePixel = 0
+statusPill.Parent = statusCard
+Instance.new("UICorner", statusPill).CornerRadius = UDim.new(1, 0)
+
+statusPillText = Instance.new("TextLabel")
+statusPillText.Size = UDim2.new(1, 0, 1, 0)
+statusPillText.BackgroundTransparency = 1
+statusPillText.Font = Enum.Font.GothamBold
+statusPillText.TextSize = 11
+statusPillText.TextColor3 = M3.OnErrorContainer
+statusPillText.Text = "OFF"
+statusPillText.Parent = statusPill
+
 statusSubLabel = Instance.new("TextLabel")
-statusSubLabel.Size = UDim2.new(1, -20, 0, 16)
-statusSubLabel.Position = UDim2.new(0, 16, 0, 26)
+statusSubLabel.Size = UDim2.new(1, -32, 0, 16)
+statusSubLabel.Position = UDim2.new(0, 16, 0, 34)
 statusSubLabel.BackgroundTransparency = 1
 statusSubLabel.Font = Enum.Font.GothamMedium
 statusSubLabel.TextSize = 11
 statusSubLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusSubLabel.TextColor3 = Color3.fromRGB(155, 162, 180)
-statusSubLabel.Text = "Паллет: [Tab] • Дист: 20 • FOV: 120 • [RShift]"
+statusSubLabel.TextColor3 = M3.OnSurfaceVariant
+statusSubLabel.Text = "Pallet [Tab]  •  Dist 20  •  FOV 120  •  RShift"
 statusSubLabel.Parent = statusCard
 
+-- Опциональный бейдж FPS & Ping в стиле M3 Pill
 statsBar = Instance.new("Frame")
 statsBar.Name = "StatsOverlay"
-statsBar.Size = UDim2.new(1, 0, 0, 26)
-statsBar.Position = UDim2.new(0, 0, 1, 6)
-statsBar.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
-statsBar.BackgroundTransparency = 0.14
+statsBar.Size = UDim2.new(0, 196, 0, 30)
+statsBar.Position = UDim2.new(1, -196, 1, 8)
+statsBar.BackgroundColor3 = M3.SurfaceContainerHigh
 statsBar.BorderSizePixel = 0
 statsBar.Visible = statsOverlayEnabled
 statsBar.Parent = statusCard
-Instance.new("UICorner", statsBar).CornerRadius = UDim.new(0, 8)
+Instance.new("UICorner", statsBar).CornerRadius = UDim.new(1, 0)
 local statsStroke = Instance.new("UIStroke", statsBar)
-statsStroke.Color = Color3.fromRGB(255, 255, 255)
-statsStroke.Transparency = 0.9
+statsStroke.Color = M3.OutlineVariant
+statsStroke.Transparency = 0.4
 statsStroke.Thickness = 1
 
 statsTextLabel = Instance.new("TextLabel")
@@ -775,8 +830,8 @@ statsTextLabel.Position = UDim2.new(0, 8, 0, 0)
 statsTextLabel.BackgroundTransparency = 1
 statsTextLabel.Font = Enum.Font.GothamBold
 statsTextLabel.TextSize = 12
-statsTextLabel.TextColor3 = Color3.fromRGB(180, 195, 225)
-statsTextLabel.Text = "FPS: ...  |  Ping: ... ms"
+statsTextLabel.TextColor3 = M3.Primary
+statsTextLabel.Text = "FPS --   •   Ping -- ms"
 statsTextLabel.Parent = statsBar
 
 do
@@ -811,58 +866,68 @@ do
 	end))
 end
 
--- 2. Меню управления на RightShift
+-- 2. Панель настроек в стиле Material 3 Expressive (RightShift)
 menuFrame = Instance.new("Frame")
 menuFrame.Name = "ControlMenu"
-menuFrame.Size = UDim2.new(0, 326, 0, 316)
-menuFrame.Position = UDim2.new(0.5, -163, 0.5, -158)
-menuFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-menuFrame.BackgroundTransparency = 0.06
+menuFrame.Size = UDim2.new(0, 348, 0, 368)
+menuFrame.Position = UDim2.new(0.5, -174, 0.5, -184)
+menuFrame.BackgroundColor3 = M3.SurfaceContainerLow
 menuFrame.BorderSizePixel = 0
 menuFrame.Visible = false
 menuFrame.Parent = screenGui
 
-Instance.new("UICorner", menuFrame).CornerRadius = UDim.new(0, 12)
+Instance.new("UICorner", menuFrame).CornerRadius = UDim.new(0, 28)
 local menuStroke = Instance.new("UIStroke", menuFrame)
-menuStroke.Color = Color3.fromRGB(110, 145, 255)
-menuStroke.Transparency = 0.55
+menuStroke.Color = M3.OutlineVariant
+menuStroke.Transparency = 0.3
 menuStroke.Thickness = 1.2
 
 local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 40)
-header.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
+header.Size = UDim2.new(1, -24, 0, 48)
+header.Position = UDim2.new(0, 12, 0, 12)
+header.BackgroundColor3 = M3.SurfaceContainerHigh
 header.BorderSizePixel = 0
 header.Parent = menuFrame
-Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
-
-local headerCover = Instance.new("Frame")
-headerCover.Size = UDim2.new(1, 0, 0, 12)
-headerCover.Position = UDim2.new(0, 0, 1, -12)
-headerCover.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
-headerCover.BorderSizePixel = 0
-headerCover.Parent = header
+Instance.new("UICorner", header).CornerRadius = UDim.new(1, 0)
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -44, 1, 0)
-titleLabel.Position = UDim2.new(0, 14, 0, 0)
+titleLabel.Size = UDim2.new(1, -96, 1, 0)
+titleLabel.Position = UDim2.new(0, 18, 0, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextSize = 14
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
-titleLabel.Text = "TRIGGER & PALLET PANEL"
+titleLabel.TextColor3 = M3.OnSurface
+titleLabel.Text = "Pixel Grab Hub"
 titleLabel.Parent = header
 
+local tagPill = Instance.new("Frame")
+tagPill.Size = UDim2.new(0, 44, 0, 22)
+tagPill.Position = UDim2.new(1, -76, 0.5, -11)
+tagPill.BackgroundColor3 = M3.PrimaryContainer
+tagPill.BorderSizePixel = 0
+tagPill.Parent = header
+Instance.new("UICorner", tagPill).CornerRadius = UDim.new(1, 0)
+
+local tagText = Instance.new("TextLabel")
+tagText.Size = UDim2.new(1, 0, 1, 0)
+tagText.BackgroundTransparency = 1
+tagText.Font = Enum.Font.GothamBold
+tagText.TextSize = 10
+tagText.TextColor3 = M3.OnPrimaryContainer
+tagText.Text = "M3"
+tagText.Parent = tagPill
+
 local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 26, 0, 26)
-closeBtn.Position = UDim2.new(1, -33, 0.5, -13)
-closeBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+closeBtn.Size = UDim2.new(0, 32, 0, 32)
+closeBtn.Position = UDim2.new(1, -40, 0.5, -16)
+closeBtn.BackgroundColor3 = M3.SurfaceContainerHighest
 closeBtn.Font = Enum.Font.GothamBold
-closeBtn.TextSize = 13
-closeBtn.TextColor3 = Color3.fromRGB(210, 215, 230)
+closeBtn.TextSize = 15
+closeBtn.TextColor3 = M3.OnSurface
 closeBtn.Text = "×"
 closeBtn.Parent = header
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
 
 do
 	local dragging = false
@@ -907,30 +972,42 @@ closeBtn.MouseButton1Click:Connect(function()
 	setMenuVisible(false)
 end)
 
-local function createBindSwitch(parent, initialState, onToggle)
+-- Переключатель в стиле Material 3 Switch (с кружком-индикатором)
+local function createM3Switch(parent, initialState, onToggle)
 	local swBtn = Instance.new("TextButton")
-	swBtn.Size = UDim2.new(0, 42, 0, 22)
-	swBtn.Position = UDim2.new(1, -42, 0.5, -11)
-	swBtn.BackgroundColor3 = initialState and Color3.fromRGB(45, 115, 78) or Color3.fromRGB(38, 42, 56)
+	swBtn.Size = UDim2.new(0, 48, 0, 26)
+	swBtn.Position = UDim2.new(1, -48, 0.5, -13)
+	swBtn.BackgroundColor3 = initialState and M3.Primary or M3.SurfaceContainerHighest
 	swBtn.Text = ""
 	swBtn.AutoButtonColor = false
 	swBtn.Parent = parent
 	Instance.new("UICorner", swBtn).CornerRadius = UDim.new(1, 0)
 
+	local swStroke = Instance.new("UIStroke", swBtn)
+	swStroke.Color = initialState and M3.Primary or M3.Outline
+	swStroke.Transparency = initialState and 1 or 0.25
+	swStroke.Thickness = 1.4
+
 	local knob = Instance.new("Frame")
-	knob.Size = UDim2.new(0, 16, 0, 16)
-	knob.Position = initialState and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
-	knob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+	knob.Size = initialState and UDim2.new(0, 18, 0, 18) or UDim2.new(0, 14, 0, 14)
+	knob.Position = initialState and UDim2.new(1, -22, 0.5, -9) or UDim2.new(0, 6, 0.5, -7)
+	knob.BackgroundColor3 = initialState and M3.PrimaryContainer or M3.OnSurfaceVariant
 	knob.BorderSizePixel = 0
 	knob.Parent = swBtn
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
 	local function setVisual(active)
-		TweenService:Create(swBtn, TweenInfo.new(0.12), {
-			BackgroundColor3 = active and Color3.fromRGB(45, 115, 78) or Color3.fromRGB(38, 42, 56)
+		TweenService:Create(swBtn, SPRING_FAST, {
+			BackgroundColor3 = active and M3.Primary or M3.SurfaceContainerHighest,
 		}):Play()
-		TweenService:Create(knob, TweenInfo.new(0.12), {
-			Position = active and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+		TweenService:Create(swStroke, TWEEN_SMOOTH, {
+			Color = active and M3.Primary or M3.Outline,
+			Transparency = active and 1 or 0.25,
+		}):Play()
+		TweenService:Create(knob, SPRING_FAST, {
+			Size = active and UDim2.new(0, 18, 0, 18) or UDim2.new(0, 14, 0, 14),
+			Position = active and UDim2.new(1, -22, 0.5, -9) or UDim2.new(0, 6, 0.5, -7),
+			BackgroundColor3 = active and M3.PrimaryContainer or M3.OnSurfaceVariant,
 		}):Play()
 	end
 
@@ -943,12 +1020,21 @@ local function createBindSwitch(parent, initialState, onToggle)
 	}
 end
 
--- Строка 1: Клавиша захвата + бинд + свитч
+-- Контейнер 1: Бинды и FPS/Ping
+local bindsCard = Instance.new("Frame")
+bindsCard.Size = UDim2.new(1, -24, 0, 134)
+bindsCard.Position = UDim2.new(0, 12, 0, 70)
+bindsCard.BackgroundColor3 = M3.SurfaceContainer
+bindsCard.BorderSizePixel = 0
+bindsCard.Parent = menuFrame
+Instance.new("UICorner", bindsCard).CornerRadius = UDim.new(0, 20)
+
+-- Строка 1: Клавиша захвата + чип бинда + свитч
 local row1 = Instance.new("Frame")
-row1.Size = UDim2.new(1, -28, 0, 34)
-row1.Position = UDim2.new(0, 14, 0, 48)
+row1.Size = UDim2.new(1, -24, 0, 32)
+row1.Position = UDim2.new(0, 12, 0, 10)
 row1.BackgroundTransparency = 1
-row1.Parent = menuFrame
+row1.Parent = bindsCard
 
 local row1Lbl = Instance.new("TextLabel")
 row1Lbl.Size = UDim2.new(0.42, 0, 1, 0)
@@ -956,23 +1042,20 @@ row1Lbl.BackgroundTransparency = 1
 row1Lbl.Font = Enum.Font.GothamMedium
 row1Lbl.TextSize = 13
 row1Lbl.TextXAlignment = Enum.TextXAlignment.Left
-row1Lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+row1Lbl.TextColor3 = M3.OnSurface
 row1Lbl.Text = "Клавиша захвата"
 row1Lbl.Parent = row1
 
 triggerBindBtn = Instance.new("TextButton")
-triggerBindBtn.Size = UDim2.new(0, 118, 1, 0)
-triggerBindBtn.Position = UDim2.new(1, -168, 0, 0)
-triggerBindBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+triggerBindBtn.Size = UDim2.new(0, 104, 1, 0)
+triggerBindBtn.Position = UDim2.new(1, -162, 0, 0)
+triggerBindBtn.BackgroundColor3 = M3.PrimaryContainer
 triggerBindBtn.Font = Enum.Font.GothamBold
 triggerBindBtn.TextSize = 12
-triggerBindBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
-triggerBindBtn.Text = "[ Q ]"
+triggerBindBtn.TextColor3 = M3.OnPrimaryContainer
+triggerBindBtn.Text = "Q"
 triggerBindBtn.Parent = row1
-Instance.new("UICorner", triggerBindBtn).CornerRadius = UDim.new(0, 7)
-local tStroke = Instance.new("UIStroke", triggerBindBtn)
-tStroke.Color = Color3.fromRGB(255, 255, 255)
-tStroke.Transparency = 0.88
+Instance.new("UICorner", triggerBindBtn).CornerRadius = UDim.new(1, 0)
 
 triggerBindBtn.MouseButton1Click:Connect(function()
 	if not triggerBindEnabled then return end
@@ -980,16 +1063,16 @@ triggerBindBtn.MouseButton1Click:Connect(function()
 	refreshBindButtons()
 end)
 
-triggerSwitchUI = createBindSwitch(row1, triggerBindEnabled, function()
+triggerSwitchUI = createM3Switch(row1, triggerBindEnabled, function()
 	setTriggerBindEnabled(not triggerBindEnabled, true)
 end)
 
--- Строка 2: Спавн паллета + бинд + свитч
+-- Строка 2: Спавн паллета + чип бинда + свитч
 local row2 = Instance.new("Frame")
-row2.Size = UDim2.new(1, -28, 0, 34)
-row2.Position = UDim2.new(0, 14, 0, 86)
+row2.Size = UDim2.new(1, -24, 0, 32)
+row2.Position = UDim2.new(0, 12, 0, 50)
 row2.BackgroundTransparency = 1
-row2.Parent = menuFrame
+row2.Parent = bindsCard
 
 local row2Lbl = Instance.new("TextLabel")
 row2Lbl.Size = UDim2.new(0.42, 0, 1, 0)
@@ -997,23 +1080,20 @@ row2Lbl.BackgroundTransparency = 1
 row2Lbl.Font = Enum.Font.GothamMedium
 row2Lbl.TextSize = 13
 row2Lbl.TextXAlignment = Enum.TextXAlignment.Left
-row2Lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+row2Lbl.TextColor3 = M3.OnSurface
 row2Lbl.Text = "Спавн паллета"
 row2Lbl.Parent = row2
 
 palletBindBtn = Instance.new("TextButton")
-palletBindBtn.Size = UDim2.new(0, 118, 1, 0)
-palletBindBtn.Position = UDim2.new(1, -168, 0, 0)
-palletBindBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+palletBindBtn.Size = UDim2.new(0, 104, 1, 0)
+palletBindBtn.Position = UDim2.new(1, -162, 0, 0)
+palletBindBtn.BackgroundColor3 = M3.PrimaryContainer
 palletBindBtn.Font = Enum.Font.GothamBold
 palletBindBtn.TextSize = 12
-palletBindBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
-palletBindBtn.Text = "[ Tab ]"
+palletBindBtn.TextColor3 = M3.OnPrimaryContainer
+palletBindBtn.Text = "Tab"
 palletBindBtn.Parent = row2
-Instance.new("UICorner", palletBindBtn).CornerRadius = UDim.new(0, 7)
-local pStroke = Instance.new("UIStroke", palletBindBtn)
-pStroke.Color = Color3.fromRGB(255, 255, 255)
-pStroke.Transparency = 0.88
+Instance.new("UICorner", palletBindBtn).CornerRadius = UDim.new(1, 0)
 
 palletBindBtn.MouseButton1Click:Connect(function()
 	if not palletBindEnabled then return end
@@ -1021,36 +1101,44 @@ palletBindBtn.MouseButton1Click:Connect(function()
 	refreshBindButtons()
 end)
 
-palletSwitchUI = createBindSwitch(row2, palletBindEnabled, function()
+palletSwitchUI = createM3Switch(row2, palletBindEnabled, function()
 	setPalletBindEnabled(not palletBindEnabled, true)
 end)
 
--- Строка 3: Отображение FPS и Ping
+-- Строка 3: Отображать FPS и Ping
 local rowStats = Instance.new("Frame")
-rowStats.Size = UDim2.new(1, -28, 0, 30)
-rowStats.Position = UDim2.new(0, 14, 0, 124)
+rowStats.Size = UDim2.new(1, -24, 0, 30)
+rowStats.Position = UDim2.new(0, 12, 0, 92)
 rowStats.BackgroundTransparency = 1
-rowStats.Parent = menuFrame
+rowStats.Parent = bindsCard
 
 local rowStatsLbl = Instance.new("TextLabel")
-rowStatsLbl.Size = UDim2.new(0.75, 0, 1, 0)
+rowStatsLbl.Size = UDim2.new(0.76, 0, 1, 0)
 rowStatsLbl.BackgroundTransparency = 1
 rowStatsLbl.Font = Enum.Font.GothamMedium
 rowStatsLbl.TextSize = 13
 rowStatsLbl.TextXAlignment = Enum.TextXAlignment.Left
-rowStatsLbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+rowStatsLbl.TextColor3 = M3.OnSurface
 rowStatsLbl.Text = "Отображать FPS и Ping"
 rowStatsLbl.Parent = rowStats
 
-statsSwitchUI = createBindSwitch(rowStats, statsOverlayEnabled, function()
+statsSwitchUI = createM3Switch(rowStats, statsOverlayEnabled, function()
 	setStatsOverlayEnabled(not statsOverlayEnabled, true)
 end)
 
--- Конструктор ползунков
-local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialVal, onValueChanged)
+-- Контейнер 2: Слайдеры Дистанции и FOV в стиле M3
+local slidersCard = Instance.new("Frame")
+slidersCard.Size = UDim2.new(1, -24, 0, 142)
+slidersCard.Position = UDim2.new(0, 12, 0, 214)
+slidersCard.BackgroundColor3 = M3.SurfaceContainer
+slidersCard.BorderSizePixel = 0
+slidersCard.Parent = menuFrame
+Instance.new("UICorner", slidersCard).CornerRadius = UDim.new(0, 20)
+
+local function createM3Slider(parent, yPos, titleText, minVal, maxVal, initialVal, onValueChanged)
 	local container = Instance.new("Frame")
-	container.Size = UDim2.new(1, -28, 0, 52)
-	container.Position = UDim2.new(0, 14, 0, yPos)
+	container.Size = UDim2.new(1, -24, 0, 52)
+	container.Position = UDim2.new(0, 12, 0, yPos)
 	container.BackgroundTransparency = 1
 	container.Parent = parent
 
@@ -1060,28 +1148,28 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	topBar.Parent = container
 
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.7, 0, 1, 0)
+	lbl.Size = UDim2.new(0.72, 0, 1, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Font = Enum.Font.GothamMedium
 	lbl.TextSize = 13
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.TextColor3 = Color3.fromRGB(205, 212, 228)
+	lbl.TextColor3 = M3.OnSurface
 	lbl.Text = titleText
 	lbl.Parent = topBar
 
 	local valLbl = Instance.new("TextLabel")
-	valLbl.Size = UDim2.new(0.3, 0, 1, 0)
-	valLbl.Position = UDim2.new(0.7, 0, 0, 0)
+	valLbl.Size = UDim2.new(0.28, 0, 1, 0)
+	valLbl.Position = UDim2.new(0.72, 0, 0, 0)
 	valLbl.BackgroundTransparency = 1
 	valLbl.Font = Enum.Font.GothamBold
 	valLbl.TextSize = 13
 	valLbl.TextXAlignment = Enum.TextXAlignment.Right
-	valLbl.TextColor3 = Color3.fromRGB(130, 165, 255)
+	valLbl.TextColor3 = M3.Primary
 	valLbl.Text = tostring(initialVal)
 	valLbl.Parent = topBar
 
 	local hitbox = Instance.new("TextButton")
-	hitbox.Size = UDim2.new(1, 0, 0, 26)
+	hitbox.Size = UDim2.new(1, 0, 0, 28)
 	hitbox.Position = UDim2.new(0, 0, 0, 22)
 	hitbox.BackgroundTransparency = 1
 	hitbox.Text = ""
@@ -1089,9 +1177,9 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	hitbox.Parent = container
 
 	local track = Instance.new("Frame")
-	track.Size = UDim2.new(1, 0, 0, 6)
-	track.Position = UDim2.new(0, 0, 0.5, -3)
-	track.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	track.Size = UDim2.new(1, 0, 0, 8)
+	track.Position = UDim2.new(0, 0, 0.5, -4)
+	track.BackgroundColor3 = M3.SurfaceContainerHighest
 	track.BorderSizePixel = 0
 	track.Parent = hitbox
 	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
@@ -1099,19 +1187,22 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	local ratio = (initialVal - minVal) / (maxVal - minVal)
 	local fill = Instance.new("Frame")
 	fill.Size = UDim2.new(ratio, 0, 1, 0)
-	fill.BackgroundColor3 = Color3.fromRGB(105, 145, 255)
+	fill.BackgroundColor3 = M3.Primary
 	fill.BorderSizePixel = 0
 	fill.Parent = track
 	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
 	local knob = Instance.new("Frame")
-	knob.Size = UDim2.new(0, 14, 0, 14)
+	knob.Size = UDim2.new(0, 18, 0, 18)
 	knob.Position = UDim2.new(ratio, 0, 0.5, 0)
 	knob.AnchorPoint = Vector2.new(0.5, 0.5)
-	knob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+	knob.BackgroundColor3 = M3.Primary
 	knob.BorderSizePixel = 0
 	knob.Parent = track
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+	local kStroke = Instance.new("UIStroke", knob)
+	kStroke.Color = M3.SurfaceContainer
+	kStroke.Thickness = 2
 
 	local sliding = false
 	local function setFromX(posX)
@@ -1126,6 +1217,7 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	hitbox.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			sliding = true
+			TweenService:Create(knob, SPRING_FAST, { Size = UDim2.new(0, 22, 0, 22) }):Play()
 			setFromX(input.Position.X)
 		end
 	end)
@@ -1139,6 +1231,7 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 and sliding then
 			sliding = false
+			TweenService:Create(knob, SPRING_FAST, { Size = UDim2.new(0, 18, 0, 18) }):Play()
 			saveConfig()
 		end
 	end))
@@ -1146,10 +1239,10 @@ local function createSliderRow(parent, yPos, titleText, minVal, maxVal, initialV
 	return valLbl, fill, knob
 end
 
--- Строка 4: Дистанция захвата
-distValueLabel, distFill, distKnob = createSliderRow(
-	menuFrame,
-	160,
+-- Слайдер 1: Дистанция захвата
+distValueLabel, distFill, distKnob = createM3Slider(
+	slidersCard,
+	12,
 	"Дистанция захвата",
 	MIN_DISTANCE,
 	MAX_DISTANCE_LIMIT,
@@ -1157,17 +1250,17 @@ distValueLabel, distFill, distKnob = createSliderRow(
 	applyMaxDistance
 )
 
--- Строка 5: FOV + кнопка LOCK
-local fovRow = Instance.new("Frame")
-fovRow.Size = UDim2.new(1, -28, 0, 68)
-fovRow.Position = UDim2.new(0, 14, 0, 218)
-fovRow.BackgroundTransparency = 1
-fovRow.Parent = menuFrame
+-- Слайдер 2: FOV + кнопка Locked/Free
+local fovContainer = Instance.new("Frame")
+fovContainer.Size = UDim2.new(1, -24, 0, 56)
+fovContainer.Position = UDim2.new(0, 12, 0, 72)
+fovContainer.BackgroundTransparency = 1
+fovContainer.Parent = slidersCard
 
 local fovTop = Instance.new("Frame")
 fovTop.Size = UDim2.new(1, 0, 0, 24)
 fovTop.BackgroundTransparency = 1
-fovTop.Parent = fovRow
+fovTop.Parent = fovContainer
 
 local fovTitle = Instance.new("TextLabel")
 fovTitle.Size = UDim2.new(0.42, 0, 1, 0)
@@ -1175,30 +1268,30 @@ fovTitle.BackgroundTransparency = 1
 fovTitle.Font = Enum.Font.GothamMedium
 fovTitle.TextSize = 13
 fovTitle.TextXAlignment = Enum.TextXAlignment.Left
-fovTitle.TextColor3 = Color3.fromRGB(205, 212, 228)
-fovTitle.Text = "FOV"
+fovTitle.TextColor3 = M3.OnSurface
+fovTitle.Text = "Поле зрения (FOV)"
 fovTitle.Parent = fovTop
 
 fovValueLabel = Instance.new("TextLabel")
-fovValueLabel.Size = UDim2.new(0.20, 0, 1, 0)
+fovValueLabel.Size = UDim2.new(0.22, 0, 1, 0)
 fovValueLabel.Position = UDim2.new(0.42, 0, 0, 0)
 fovValueLabel.BackgroundTransparency = 1
 fovValueLabel.Font = Enum.Font.GothamBold
 fovValueLabel.TextSize = 13
-fovValueLabel.TextColor3 = Color3.fromRGB(130, 165, 255)
+fovValueLabel.TextColor3 = M3.Primary
 fovValueLabel.Text = tostring(currentFOV)
 fovValueLabel.Parent = fovTop
 
 fovToggleBtn = Instance.new("TextButton")
-fovToggleBtn.Size = UDim2.new(0.36, 0, 1, 0)
-fovToggleBtn.Position = UDim2.new(0.64, 0, 0, 0)
-fovToggleBtn.BackgroundColor3 = Color3.fromRGB(32, 78, 52)
+fovToggleBtn.Size = UDim2.new(0.34, 0, 1, 0)
+fovToggleBtn.Position = UDim2.new(0.66, 0, 0, 0)
+fovToggleBtn.BackgroundColor3 = M3.TertiaryContainer
 fovToggleBtn.Font = Enum.Font.GothamBold
 fovToggleBtn.TextSize = 11
-fovToggleBtn.TextColor3 = COLOR_ON
-fovToggleBtn.Text = "LOCK: ON"
+fovToggleBtn.TextColor3 = M3.OnTertiaryContainer
+fovToggleBtn.Text = "Locked"
 fovToggleBtn.Parent = fovTop
-Instance.new("UICorner", fovToggleBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", fovToggleBtn).CornerRadius = UDim.new(1, 0)
 
 fovToggleBtn.MouseButton1Click:Connect(function()
 	fovEnabled = not fovEnabled
@@ -1211,16 +1304,16 @@ end)
 
 local fovHitbox = Instance.new("TextButton")
 fovHitbox.Size = UDim2.new(1, 0, 0, 28)
-fovHitbox.Position = UDim2.new(0, 0, 0, 30)
+fovHitbox.Position = UDim2.new(0, 0, 0, 28)
 fovHitbox.BackgroundTransparency = 1
 fovHitbox.Text = ""
 fovHitbox.AutoButtonColor = false
-fovHitbox.Parent = fovRow
+fovHitbox.Parent = fovContainer
 
 local fovTrack = Instance.new("Frame")
-fovTrack.Size = UDim2.new(1, 0, 0, 6)
-fovTrack.Position = UDim2.new(0, 0, 0.5, -3)
-fovTrack.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+fovTrack.Size = UDim2.new(1, 0, 0, 8)
+fovTrack.Position = UDim2.new(0, 0, 0.5, -4)
+fovTrack.BackgroundColor3 = M3.SurfaceContainerHighest
 fovTrack.BorderSizePixel = 0
 fovTrack.Parent = fovHitbox
 Instance.new("UICorner", fovTrack).CornerRadius = UDim.new(1, 0)
@@ -1228,19 +1321,22 @@ Instance.new("UICorner", fovTrack).CornerRadius = UDim.new(1, 0)
 local fovInitRatio = (currentFOV - MIN_FOV) / (MAX_FOV - MIN_FOV)
 fovFill = Instance.new("Frame")
 fovFill.Size = UDim2.new(fovInitRatio, 0, 1, 0)
-fovFill.BackgroundColor3 = Color3.fromRGB(105, 145, 255)
+fovFill.BackgroundColor3 = M3.Primary
 fovFill.BorderSizePixel = 0
 fovFill.Parent = fovTrack
 Instance.new("UICorner", fovFill).CornerRadius = UDim.new(1, 0)
 
 fovKnob = Instance.new("Frame")
-fovKnob.Size = UDim2.new(0, 14, 0, 14)
+fovKnob.Size = UDim2.new(0, 18, 0, 18)
 fovKnob.Position = UDim2.new(fovInitRatio, 0, 0.5, 0)
 fovKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-fovKnob.BackgroundColor3 = Color3.fromRGB(240, 245, 255)
+fovKnob.BackgroundColor3 = M3.Primary
 fovKnob.BorderSizePixel = 0
 fovKnob.Parent = fovTrack
 Instance.new("UICorner", fovKnob).CornerRadius = UDim.new(1, 0)
+local fovKStroke = Instance.new("UIStroke", fovKnob)
+fovKStroke.Color = M3.SurfaceContainer
+fovKStroke.Thickness = 2
 
 do
 	local sliding = false
@@ -1255,6 +1351,7 @@ do
 	fovHitbox.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			sliding = true
+			TweenService:Create(fovKnob, SPRING_FAST, { Size = UDim2.new(0, 22, 0, 22) }):Play()
 			updateFovFromX(input.Position.X)
 		end
 	end)
@@ -1268,6 +1365,7 @@ do
 	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 and sliding then
 			sliding = false
+			TweenService:Create(fovKnob, SPRING_FAST, { Size = UDim2.new(0, 18, 0, 18) }):Play()
 			saveConfig()
 		end
 	end))
